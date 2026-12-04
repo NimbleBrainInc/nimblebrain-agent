@@ -78,7 +78,16 @@ docker run -p 8080:8080 -v ./keys:/keys:ro -e NB_AGENT_AUTH_JWKS_FILE=/keys/run-
   reached over HTTP, or over the ACP connection itself when the client declares it with the `acp`
   transport (`mcpCapabilities.acp`, the MCP-over-ACP proposal): each MCP message then travels as
   `mcp/message` on the connection, so the client opens nothing for the agent to call.
-  nimblebrain-agent advertises no filesystem or terminal use, and has no built-in tools.
+  With one server, a call to a tool name it did not list is passed to it, and its answer is what
+  the model sees: the server, not its list, decides what may be called. With more than one, such a
+  call fails as an unknown tool. nimblebrain-agent advertises no filesystem or terminal use, and has no built-in tools.
+- **Calls of one model message:** every `tools/call` request carries
+  `_meta["ai.nimblebrain/model-message-id"]`, an opaque id shared by all the calls one model message
+  made and by no others. A server can use it to tell a call written before an earlier answer from
+  one written after it. It is optional to read, and grants nothing.
+- **Repeat guard:** a tool that makes no progress several times in a row stays listed, and only a
+  repeat of the input it got stuck on is refused. A different input, or another tool, still runs;
+  `maxIterations` ends a turn that keeps going (`src/engine/supervisor.ts`).
 - **Context:** each model call's history is windowed to the call's budget, and a turn that
   outgrows it folds older history into a summary, written by the session's model unless the
   session names another or turns the fold off (`compaction`). The summary's usage is part of the

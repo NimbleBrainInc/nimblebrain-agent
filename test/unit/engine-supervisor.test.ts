@@ -31,29 +31,16 @@ function collect(events: EngineEvent[]): EventSink {
 }
 
 describe("engine ↔ supervisor wiring", () => {
-  it("emits supervisorTripped on the 3rd identical failure and stops the loop", async () => {
-    // Model behaviour: emit a `stuck` tool call every iteration as long as
-    // it's in the toolset. Once the supervisor filters it out, the model has
-    // no tools to call and produces a final text response. This mirrors how
-    // a real model behaves under the affordance-level recovery: the tool
-    // literally isn't on the menu so it can't be picked.
-    const trace: { toolsOffered: number; sawStuck: boolean }[] = [];
+  it("keeps a tripped tool listed and refuses its repeats, so the prompt's front is unchanged", async () => {
+    // A doomed loop: the same call on every turn, to the iteration limit.
+    const offered: string[] = [];
     const model = createMockModel((opts) => {
-      const tools = opts.tools ?? [];
-      const sawStuck = tools.some((t) => (t as { name?: string }).name === "stuck");
-      trace.push({ toolsOffered: tools.length, sawStuck });
-      if (!sawStuck) {
-        return {
-          content: [{ type: "text", text: "Stopping — stuck tool is no longer available." }],
-          inputTokens: 1,
-          outputTokens: 1,
-        };
-      }
+      offered.push(JSON.stringify(opts.tools));
       return {
         content: [
           {
             type: "tool-call",
-            toolCallId: `call-${trace.length}`,
+            toolCallId: `call-${offered.length}`,
             toolName: "stuck",
             input: JSON.stringify({}),
           },
@@ -64,12 +51,9 @@ describe("engine ↔ supervisor wiring", () => {
     });
 
     let toolCallCount = 0;
-    const handler = (_call: ToolCall): ToolResult => {
+    const handler = (): ToolResult => {
       toolCallCount += 1;
-      return {
-        content: textContent("Request failed with status code 400"),
-        isError: true,
-      };
+      return { content: textContent("Request failed with status code 400"), isError: true };
     };
 
     const events: EngineEvent[] = [];
@@ -78,42 +62,31 @@ describe("engine ↔ supervisor wiring", () => {
       new StaticToolRouter([stuckToolSchema], handler),
       collect(events),
     );
-
     const messages: LanguageModelV4Message[] = [
       { role: "user", content: [{ type: "text", text: "do the thing" }] },
     ];
-
     const result = await engine.run(config, "system base", messages, [stuckToolSchema]);
 
-    // The tool was actually invoked exactly 3 times (the supervisor caught
-    // the loop on the 3rd call). Subsequent iterations don't invoke the
-    // tool because it's filtered out of modelTools.
     expect(toolCallCount).toBe(3);
+    expect(offered).toHaveLength(config.maxIterations);
+    expect(new Set(offered).size).toBe(1);
+    expect(result.stopReason).toBe("max_iterations");
 
-    // Loop terminated cleanly, not via max_iterations.
-    expect(result.stopReason).toBe("complete");
-    expect(result.iterations).toBeLessThan(config.maxIterations);
-
-    // Final user-visible text came from the model's no-tools response.
-    expect(result.output).toContain("stuck tool is no longer available");
-
-    // Exactly one tool.done event carries supervisorTripped.
-    const tripped = events.filter(
-      (e) =>
-        e.type === "tool.done" && (e.data as Record<string, unknown>).supervisorTripped === true,
-    );
-    expect(tripped.length).toBe(1);
-    const trippedData = tripped[0]!.data as Record<string, unknown>;
-    expect(trippedData.trippedTool).toBe("stuck");
-    expect(trippedData.consecutiveRepeats).toBe(3);
-    expect(trippedData.ok).toBe(false);
-
-    // Model saw `stuck` on the first 3 iterations, then no `stuck` after
-    // the supervisor tripped.
-    const withStuck = trace.filter((t) => t.sawStuck).length;
-    const withoutStuck = trace.filter((t) => !t.sawStuck).length;
-    expect(withStuck).toBe(3);
-    expect(withoutStuck).toBe(1);
+    // Every call the model made has its tool.start and tool.done, refused ones
+    // included, so a client's history has no tool call without a result.
+    const starts = events.filter((e) => e.type === "tool.start");
+    const done = events
+      .filter((e) => e.type === "tool.done")
+      .map((e) => e.data as Record<string, unknown>);
+    expect(starts).toHaveLength(config.maxIterations);
+    expect(done).toHaveLength(config.maxIterations);
+    expect(done.filter((d) => d.supervisorTripped === true)).toEqual([done[2]!]);
+    expect(done[2]).toMatchObject({ trippedTool: "stuck", consecutiveRepeats: 3, ok: false });
+    for (const refused of done.slice(3)) {
+      expect(refused.ok).toBe(false);
+      expect(refused.held).toBeUndefined();
+      expect(String(refused.output)).toContain("was not run");
+    }
   });
 
   it("does not trip when tool results vary across calls", async () => {
@@ -174,116 +147,68 @@ describe("engine ↔ supervisor wiring", () => {
     expect(tripped.length).toBe(0);
   });
 
-  it("drops the tripped tool from modelTools while keeping other tools available", async () => {
-    // Two tools: `stuck` always errors identically (trips on 3rd call);
-    // `other` is a fallback the model can still pick after the trip.
-    const otherSchema: ToolSchema = {
-      name: "other",
-      description: "Works fine.",
-      inputSchema: { type: "object", properties: {} },
+  it("one inner tool trips a tool that calls others by name, and another inner tool still runs", async () => {
+    const callTool: ToolSchema = {
+      name: "call_tool",
+      description: "Calls a tool by name.",
+      inputSchema: { type: "object", properties: { name: { type: "string" } } },
     };
-
-    type ToolSnapshot = { names: string[]; iteration: number };
-    const offered: ToolSnapshot[] = [];
-    let iter = 0;
-    const model = createMockModel((opts) => {
-      iter += 1;
-      const names = (opts.tools ?? []).map((t) => (t as { name?: string }).name ?? "");
-      offered.push({ names, iteration: iter });
-
-      // While `stuck` is offered, keep calling it (drives the trip).
-      if (names.includes("stuck")) {
-        return {
-          content: [
-            {
-              type: "tool-call",
-              toolCallId: `call-${iter}`,
-              toolName: "stuck",
-              input: JSON.stringify({}),
-            },
-          ],
-          inputTokens: 1,
-          outputTokens: 1,
-        };
-      }
-
-      // `stuck` is gone but `other` is still available — call it once.
-      if (
-        names.includes("other") &&
-        offered.filter((o) => !o.names.includes("stuck")).length === 1
-      ) {
-        return {
-          content: [
-            {
-              type: "tool-call",
-              toolCallId: `call-${iter}`,
-              toolName: "other",
-              input: JSON.stringify({}),
-            },
-          ],
-          inputTokens: 1,
-          outputTokens: 1,
-        };
-      }
-
-      // Done.
+    const other: ToolSchema = { ...stuckToolSchema, name: "other" };
+    // Inner "a" four times, then inner "b", then a different tool.
+    const turns = [
+      ...["a", "a", "a", "a", "b"].map((name) => ({ toolName: "call_tool", input: { name } })),
+      { toolName: "other", input: {} },
+    ];
+    let turn = 0;
+    const model = createMockModel(() => {
+      const next = turns[turn++];
       return {
-        content: [{ type: "text", text: "Fell back to other tool successfully." }],
-        inputTokens: 1,
-        outputTokens: 1,
+        content: next
+          ? [
+              {
+                type: "tool-call",
+                toolCallId: `call-${turn}`,
+                toolName: next.toolName,
+                input: JSON.stringify(next.input),
+              },
+            ]
+          : [{ type: "text", text: "done" }],
       };
     });
 
-    const stuckCalls: number[] = [];
-    const otherCalls: number[] = [];
+    const executed: string[] = [];
     const handler = (call: ToolCall): ToolResult => {
-      if (call.name === "stuck") {
-        stuckCalls.push(stuckCalls.length + 1);
-        return { content: textContent("Request failed with status code 400"), isError: true };
-      }
-      otherCalls.push(otherCalls.length + 1);
-      return { content: textContent("ok"), isError: false };
+      const inner = String(call.input.name ?? call.name);
+      executed.push(inner);
+      return inner === "a"
+        ? { content: textContent("a: bad request"), isError: true }
+        : { content: textContent(`${inner}: ok`), isError: false };
     };
-
     const events: EngineEvent[] = [];
     const engine = new AgentEngine(
       model,
-      new StaticToolRouter([stuckToolSchema, otherSchema], handler),
+      new StaticToolRouter([callTool, other], handler),
       collect(events),
     );
-
-    const result = await engine.run(
+    await engine.run(
       config,
       "system",
       [{ role: "user", content: [{ type: "text", text: "go" }] }],
-      [stuckToolSchema, otherSchema],
+      [callTool, other],
     );
 
-    expect(result.stopReason).toBe("complete");
-
-    // `stuck` was called exactly 3 times (trip threshold) and never again.
-    expect(stuckCalls.length).toBe(3);
-    // `other` was invoked after the trip, proving the rest of the toolset
-    // remains available.
-    expect(otherCalls.length).toBe(1);
-
-    // First 3 model invocations had `stuck` in the toolset; later ones
-    // did not — but `other` always remained.
-    const withStuck = offered.filter((o) => o.names.includes("stuck"));
-    const withoutStuck = offered.filter((o) => !o.names.includes("stuck"));
-    expect(withStuck.length).toBe(3);
-    expect(withoutStuck.length).toBeGreaterThan(0);
-    for (const snap of withoutStuck) {
-      expect(snap.names).toContain("other");
-    }
+    expect(executed).toEqual(["a", "a", "a", "b", "other"]);
+    const outputs = events
+      .filter((e) => e.type === "tool.done")
+      .map((e) => String((e.data as Record<string, unknown>).output));
+    expect(outputs[3]).toContain("was not run");
+    expect(outputs.slice(4)).toEqual(["b: ok", "other: ok"]);
   });
 
-  it("a withheld tool named from context is checked and run, and that call is how it recovers", async () => {
-    // The contract: a trip withdraws the offer, not the permission. Three
-    // identical invalid calls trip `log`. The model then names it anyway —
-    // first with the same invalid input, which must be rejected by input
-    // validation without reaching the tool, then with valid input, which runs,
-    // succeeds, and brings `log` back into the offered set.
+  it("a tripped tool is still checked and run, and that call is how it recovers", async () => {
+    // Three identical invalid calls trip `log`. The model then calls it again,
+    // first with the same invalid input, which input validation rejects without
+    // reaching the tool, then with valid input, which runs and clears the trip.
     const logSchema: ToolSchema = {
       name: "log",
       description: "Records an interaction.",
@@ -312,7 +237,7 @@ describe("engine ↔ supervisor wiring", () => {
         inputTokens: 1,
         outputTokens: 1,
       });
-      // Turns 1-4 send the wrong shape (turn 4 after the trip, from context);
+      // Turns 1-4 send the wrong shape (turn 4 after the trip);
       // turn 5 sends the corrected shape; turn 6 finishes.
       if (turn <= 4) return callLog({ type: "meeting" });
       if (turn === 5) return callLog({ kind: "meeting" });
@@ -339,18 +264,11 @@ describe("engine ↔ supervisor wiring", () => {
     );
     expect(result.stopReason).toBe("complete");
 
-    // Withheld after the trip on turn 3, offered again after the recovery.
-    expect(offered.map((names) => names.includes("log"))).toEqual([
-      true,
-      true,
-      true,
-      false,
-      false,
-      true,
-    ]);
+    // Listed on every turn, tripped or not.
+    expect(offered.map((names) => names.includes("log"))).toEqual(Array(6).fill(true));
 
     // Only the valid call reached the tool: the invalid call on turn 4 was
-    // rejected by validation although `log` was not in that turn's toolset.
+    // rejected by validation.
     expect(executed.map((c) => c.input)).toEqual([{ kind: "meeting" }]);
 
     const done = events
@@ -359,7 +277,7 @@ describe("engine ↔ supervisor wiring", () => {
     expect(done).toHaveLength(5);
     // Turn 4: the probation directive, which does not call the tool disabled.
     expect(done[3]!.supervisorTripped).toBe(true);
-    expect(String(done[3]!.output)).toContain("made no progress, so the tool was still withheld");
+    expect(String(done[3]!.output)).toContain("This call to `log` made no progress.");
     expect(String(done[3]!.output)).not.toContain(" ran");
     expect(String(done[3]!.output)).not.toContain("disabled");
     // Turn 5: the real result, untouched.
@@ -369,8 +287,8 @@ describe("engine ↔ supervisor wiring", () => {
   });
 
   it("refuses an identical repeat of a success-tripped call without running it", async () => {
-    // Three identical writes return the same "ok" and trip `save`. Naming it
-    // from context with that same input must not write a fourth time; naming
+    // Three identical writes return the same "ok" and trip `save`. Calling it
+    // again with that same input must not write a fourth time; calling
     // it with a different input runs, and that call recovers the tool.
     const saveSchema: ToolSchema = {
       name: "save",
@@ -401,7 +319,7 @@ describe("engine ↔ supervisor wiring", () => {
         inputTokens: 1,
         outputTokens: 1,
       });
-      // Turns 1-4 save "a" (turn 4 after the trip, from context); turn 5 saves
+      // Turns 1-4 save "a" (turn 4 after the trip); turn 5 saves
       // "b"; turn 6 finishes.
       if (turn <= 4) return callSave("a");
       if (turn === 5) return callSave("b");
@@ -437,15 +355,8 @@ describe("engine ↔ supervisor wiring", () => {
       { id: "b" },
     ]);
 
-    // Withheld after the trip on turn 3, offered again after the recovery.
-    expect(offered.map((names) => names.includes("save"))).toEqual([
-      true,
-      true,
-      true,
-      false,
-      false,
-      true,
-    ]);
+    // Listed on every turn, tripped or not.
+    expect(offered.map((names) => names.includes("save"))).toEqual(Array(6).fill(true));
 
     // The refused call reaches the model as an error result naming the repeat.
     expect(promptAfterRefusal).toContain("was not run");
@@ -534,7 +445,7 @@ describe("engine ↔ supervisor wiring", () => {
     let turn = 0;
     const model = createMockModel(() => {
       turn++;
-      // Turns 1-3 save "a" and trip the tool; turn 4 names "z" from context,
+      // Turns 1-3 save "a" and trip the tool; turn 4 sends "z",
       // which the hook rewrites back to "a".
       if (turn <= 4) {
         return {

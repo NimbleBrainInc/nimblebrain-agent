@@ -73,14 +73,14 @@ describe("supervisor — trips on repeated identical results", () => {
       expect(synthText).toContain("foo");
       // Scoped to this tool, no universal directives that would rot in
       // conversation history across future runs.
-      expect(synthText).toContain("has been disabled");
+      expect(synthText).toContain("made no progress 3 times in a row");
+      expect(synthText).toContain("A repeat of this call in this run is refused");
+      expect(synthText).not.toContain("disabled");
       expect(synthText).not.toContain("Do not call any tools");
       expect(synthText).not.toContain("End the run");
       expect(synthText).toContain("Other tools remain available");
-      // And it must NOT advertise recovery. A tripped tool has just been
-      // withheld from the model's toolset, so inviting a retry sends the model
-      // hunting for a way to call something it can no longer see — the loop
-      // this guard exists to end. Recovery is a property of the mechanism, not
+      // And it must NOT advertise recovery: a varied call still runs, so
+      // inviting a retry feeds the loop this guard exists to end. Recovery is a property of the mechanism, not
       // advice to the model.
       expect(synthText).not.toContain("re-enable");
       expect(synthText).not.toContain("corrected call");
@@ -145,7 +145,7 @@ describe("supervisor — recovery from a trip", () => {
     expect(sup.observe(call("foo"), textResult("success now")).type).toBe("pass");
   });
 
-  it("drops the tool from trippedTools so the engine re-offers it", () => {
+  it("drops the tool from trippedTools", () => {
     const sup = createRunSupervisor();
     trip(sup);
     sup.observe(call("foo"), textResult("success now"));
@@ -222,7 +222,7 @@ describe("supervisor — recovery from a trip", () => {
     expect(v.type).toBe("synth");
     if (v.type === "synth") {
       const text = textOf(v.replacement);
-      expect(text).toContain("made no progress, so the tool was still withheld");
+      expect(text).toContain("This call to `foo` made no progress.");
       expect(text).toContain("still broken");
       expect(text).toContain("3 times in a row");
       expect(text).not.toContain("disabled");
@@ -321,24 +321,73 @@ describe("supervisor — refusing a repeat of the tripped call", () => {
     expect(sup.repeatRefusal(call("save", { id: "a" }))).toBeNull();
   });
 
-  it("refuses nothing after an error trip, so a corrected call still runs", () => {
+  it("refuses only the last input after an error trip, so a corrected call still runs", () => {
     const sup = createRunSupervisor();
-    for (const _ of [1, 2, 3]) sup.observe(call("log", { kind: "x" }), textResult("bad", true));
+    for (const kind of ["x", "y", "z"]) {
+      sup.observe(call("log", { kind }), textResult("bad", true));
+    }
     expect(sup.snapshot().trippedTools).toEqual(["log"]);
+    expect(sup.repeatRefusal(call("log", { kind: "z" }))).not.toBeNull();
     expect(sup.repeatRefusal(call("log", { kind: "x" }))).toBeNull();
-    expect(sup.repeatRefusal(call("log", { kind: "y" }))).toBeNull();
+    expect(sup.repeatRefusal(call("log", { kind: "w" }))).toBeNull();
   });
 
-  it("refuses nothing after a non-advancing trip", () => {
+  it("moves the refusal to the latest input while the same error keeps coming back", () => {
     const sup = createRunSupervisor();
-    const miss: ToolResult = {
-      content: [{ type: "text", text: "no matches" }],
-      isError: false,
-      _meta: { [NON_ADVANCING_META_KEY]: true },
-    };
-    for (const _ of [1, 2, 3]) sup.observe(call("search", { q: "x" }), miss);
+    for (const kind of ["x", "y", "z", "w"]) {
+      sup.observe(call("log", { kind }), textResult("bad", true));
+    }
+    expect(sup.repeatRefusal(call("log", { kind: "w" }))).not.toBeNull();
+    expect(sup.repeatRefusal(call("log", { kind: "z" }))).toBeNull();
+  });
+
+  it("does not count an infrastructure failure toward what is refused", () => {
+    const sup = createRunSupervisor();
+    for (const _ of [1, 2, 3]) sup.observe(call("log", { kind: "x" }), textResult("bad", true));
+    for (const _ of [1, 2, 3]) sup.observe(call("log", { kind: "y" }), infraError("reset"));
+    expect(sup.repeatRefusal(call("log", { kind: "y" }))).toBeNull();
+    expect(sup.repeatRefusal(call("log", { kind: "x" }))).not.toBeNull();
+  });
+
+  it("refuses a second input that loops while tripped, and keeps refusing the first", () => {
+    const sup = createRunSupervisor();
+    const ok = textResult("ok");
+    for (const _ of [1, 2, 3]) sup.observe(call("save", { id: "a" }), ok);
+    for (const _ of [1, 2]) sup.observe(call("save", { id: "b" }), ok);
+    expect(sup.repeatRefusal(call("save", { id: "b" }))).toBeNull();
+    sup.observe(call("save", { id: "b" }), ok);
+    expect(sup.repeatRefusal(call("save", { id: "b" }))).not.toBeNull();
+    expect(sup.repeatRefusal(call("save", { id: "a" }))).not.toBeNull();
+    expect(sup.repeatRefusal(call("save", { id: "c" }))).toBeNull();
+  });
+
+  const noMatch: ToolResult = {
+    content: [{ type: "text", text: "no matches" }],
+    isError: false,
+    _meta: { [NON_ADVANCING_META_KEY]: true },
+  };
+
+  it("refuses the same question after a non-advancing trip, however it is spelled", () => {
+    const sup = createRunSupervisor();
+    for (const _ of [1, 2, 3]) sup.observe(call("search", { q: "x y" }), noMatch);
     expect(sup.snapshot().trippedTools).toEqual(["search"]);
-    expect(sup.repeatRefusal(call("search", { q: "x" }))).toBeNull();
+    expect(sup.repeatRefusal(call("search", { q: "x y" }))).not.toBeNull();
+    expect(sup.repeatRefusal(call("search", { q: " X  Y " }))).not.toBeNull();
+    expect(sup.repeatRefusal(call("search", { q: "z" }))).toBeNull();
+  });
+
+  it("past the spent budget, runs each new question once and refuses it when asked again", () => {
+    const sup = createRunSupervisor();
+    for (const q of ["a", "b", "c", "d", "e", "f"]) sup.observe(call("search", { q }), noMatch);
+    expect(sup.repeatRefusal(call("search", { q: "f" }))).not.toBeNull();
+    for (const q of ["g", "h"]) {
+      expect(sup.repeatRefusal(call("search", { q }))).toBeNull();
+      expect(sup.observe(call("search", { q }), noMatch).type).toBe("synth");
+      expect(sup.repeatRefusal(call("search", { q }))).not.toBeNull();
+    }
+    // A match clears the trip and everything refused with it.
+    expect(sup.observe(call("search", { q: "i" }), textResult("found")).type).toBe("pass");
+    expect(sup.repeatRefusal(call("search", { q: "f" }))).toBeNull();
   });
 
   it("refuses nothing for an untripped tool", () => {

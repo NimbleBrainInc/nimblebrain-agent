@@ -12,9 +12,9 @@ import {
  *
  * Watches the per-call fingerprint of every tool result inside an engine
  * run. If a single tool returns the same fingerprint N times in a row,
- * the supervisor declares that tool stuck and replaces its next result
- * with a synthetic directive instructing the model to stop calling the
- * tool and produce a final response.
+ * the supervisor declares that tool stuck: it replaces the result with a
+ * directive telling the model the tool made no progress, and refuses a
+ * repeat of the call it tripped on.
  *
  * Three failure modes this catches:
  *  - Upstream returns identical 4xx errors on every call (e.g. a tool
@@ -40,10 +40,9 @@ import {
  *
  *    A MATERIALLY different query is a different question, and asking a
  *    different question is what discovery is. Collapsing those to one
- *    fingerprint disarms the search tool three calls into exactly the session
- *    where the model does not yet know what exists — and, `nb__search` being
- *    the only door to every proxied tool, that answers "can this platform do
- *    X" with "no" for the rest of the run. So varied queries do not accumulate
+ *    fingerprint reports the search tool stuck three calls into exactly the
+ *    session where the model does not yet know what exists, which answers "can
+ *    this platform do X" with "no". So varied queries do not accumulate
  *    a streak; they spend the separate NON-ADVANCING BUDGET below instead.
  *
  *  - NON-ADVANCING BUDGET: a per-tool count of non-advancing results in the
@@ -109,37 +108,44 @@ import {
  * field the model can see.
  *
  * The supervisor itself never aborts the run; the engine reads the
- * verdict and decides what to surface. While a tool is tripped the
- * engine drops it from `modelTools`, rebuilding that set from
- * `snapshot()` every iteration — so a recovery restores it on the next
- * turn with no further coordination.
+ * verdict and decides what to surface.
  *
- * A TRIP WITHDRAWS THE OFFER, NOT THE PERMISSION. The trip is a loop guard,
- * not an access decision, so dispatch does not refuse a tripped tool: a
- * model that names one from context gets the same visibility check, input
- * validation, and `beforeToolCall` gate as any call, and a call that passes
- * them runs. That call is the tool's probation, and the only route to RECOVERY
- * above: an advancing success clears the trip, and anything else is replaced
- * at once (no fresh streak) by the probation directive, which quotes the
- * call's own output.
- * Refusing at dispatch would make every trip permanent for the run, and the
- * trip evidence is often about the caller. Neither directive invites a retry
- * — see `synthReplacement`.
+ * A TRIP LEAVES THE TOOL LIST ALONE. The list is the front of the prompt, so
+ * changing it would discard the provider's prompt cache for the whole
+ * conversation. It would also take away too much: one tool can stand in front
+ * of many (a tool that calls other tools by name), and one stuck use of it says
+ * nothing about the rest. The trip is a loop guard, not an access decision: a
+ * call to a tripped tool gets the same visibility check, input validation, and
+ * `beforeToolCall` gate as any call, and a call that passes them runs unless it
+ * is refused as below. That call is the tool's probation, and the only route to
+ * RECOVERY above: an advancing success clears the trip, and anything else is
+ * replaced at once (no fresh streak) by the probation directive, which quotes
+ * the call's own output. No directive invites a retry (see `synthReplacement`).
  *
- * One call is refused: the exact call a SUCCESS trip was made of. That trip
- * means the same input returned the same success N times, so running that
- * input again repeats its effect, a second write for a tool that writes. The
- * refusal costs recovery at that input: a tool whose answer for one input
- * changes over time (a status check that read "running" N times and would
- * now read "done") cannot recover through it, and stays tripped for the run
- * unless a different input succeeds. That is the trade taken: a repeated
- * write cannot be undone, and a check the supervisor had already judged a
- * loop is the cheaper thing to lose. `repeatRefusal` answers for the engine's
- * gate, comparing inputs with the same canonical encoding the fingerprint
- * uses. An ERROR trip refuses nothing, because its fingerprint ignores input
- * and a corrected call is how it recovers; a non-advancing trip refuses
- * nothing either, since the tool itself reported the call changed nothing.
- * Any other input to the tool still runs.
+ * WHAT IS REFUSED is the input the evidence is about, and nothing else:
+ *
+ *  - SUCCESS trip: that exact input. Running it again repeats its effect, a
+ *    second write for a tool that writes. The refusal costs recovery at that
+ *    input: a status check that read "running" N times cannot be seen to turn
+ *    "done" unless a different input succeeds first. A repeated write cannot be
+ *    undone, so the check is the cheaper thing to lose.
+ *  - NON-ADVANCING trip: that question, normalized as its fingerprint is, so
+ *    the same question in different clothes is refused too.
+ *  - ERROR trip: only the LAST failing input. The evidence covers N inputs, but
+ *    it is often about the caller, and an earlier input may work once something
+ *    else has changed. The last is the one a stuck model sends again.
+ *
+ * Counting continues while a tool is tripped, by the same rules, so a model
+ * that moves to a second input and loops on that is stopped too: an input that
+ * reaches a streak of its own is refused as well, every further fruitless
+ * question past the spent budget is refused when asked again, and an error
+ * that keeps coming back moves the refusal to the latest input. Recovery
+ * clears all of it. `repeatRefusal` answers for the engine's gate.
+ *
+ * A model that never sends the same input twice is not refused: each call runs,
+ * and each result that does not advance is replaced by the probation directive.
+ * The run's iteration limit and input budget are what end that loop, as they
+ * end one of repeated refusals.
  */
 
 export interface SupervisorConfig {
@@ -187,8 +193,8 @@ export interface RunSupervisor {
   /** Telemetry snapshot. */
   snapshot(): SupervisorSnapshot;
   /**
-   * The result to return INSTEAD of running `call`, when `call` repeats the
-   * exact call its tool is tripped on (a SUCCESS trip, same canonical input);
+   * The result to return INSTEAD of running `call`, when `call` repeats an
+   * input its tool is tripped on (WHAT IS REFUSED in the file header);
    * otherwise null and the call proceeds. Read-only: it records nothing.
    */
   repeatRefusal(call: ToolCall): ToolResult | null;
@@ -213,10 +219,12 @@ interface ToolState {
    *  the model a number its own history contradicts. Null whenever `tripped`
    *  is false. */
   trippedRepeats: number | null;
-  /** Canonical input of the call a SUCCESS trip was made of: the one call
-   *  `repeatRefusal` refuses. Null for an error or non-advancing trip, and
-   *  whenever `tripped` is false. */
-  trippedInput: string | null;
+  /** Inputs refused after a success (canonical) or non-advancing (normalized)
+   *  trip. Empty whenever `tripped` is false. */
+  refusedInputs: Set<string>;
+  /** The one input refused after an error trip, canonical: the last that
+   *  failed. Null whenever `tripped` is false. */
+  refusedErrorInput: string | null;
 }
 
 const DEFAULT_MAX_REPEATS = 3;
@@ -264,6 +272,12 @@ function canonicalJson(value: unknown): string {
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(obj[k])}`).join(",")}}`;
 }
 
+/** The key a non-advancing input is refused under. The prefix keeps it apart
+ *  from a canonical input, which starts with `{`. */
+function questionKey(input: unknown): string {
+  return `question:${canonicalJson(normalizeForRepeat(input))}`;
+}
+
 /**
  * Whether a result is evidence that the tool is doing real work: a plain
  * success, with neither of the two `_meta` flags that mean "this tells you
@@ -298,7 +312,8 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
         tripped: false,
         trippedContent: null,
         trippedRepeats: null,
-        trippedInput: null,
+        refusedInputs: new Set(),
+        refusedErrorInput: null,
       };
       states.set(toolName, s);
     }
@@ -331,8 +346,8 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     // Varied questions are bounded by the non-advancing budget in `observe`,
     // not by this streak. See the file header.
     if (result._meta?.[NON_ADVANCING_META_KEY] === true) {
-      const normalized = canonicalJson(normalizeForRepeat(call.input));
-      return createHash("sha1").update(`${call.name}\0NONADVANCING\0${normalized}`).digest("hex");
+      const question = questionKey(call.input);
+      return createHash("sha1").update(`${call.name}\0NONADVANCING\0${question}`).digest("hex");
     }
     // Known limitation: hashing only the first `textCap` chars can
     // false-positive on tools that return a long stable preamble (e.g. a
@@ -369,18 +384,16 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     // tools are still callable.
     //
     // It also does NOT mention that a corrected call can clear the trip, even
-    // though one can. The tool has just been dropped from the model's toolset,
-    // so an invitation to retry is an invitation to go hunting for a way to
-    // call something it can no longer see — which is the exact loop this guard
-    // exists to end, and which cost a real run half its budget. Recovery is a
-    // property of the mechanism, not advice to the model.
+    // though one can. The tool is still listed and a varied call still runs, so
+    // an invitation to retry would feed the loop this guard exists to end.
+    // Recovery is a property of the mechanism, not advice to the model.
     const directive =
       // "made no progress" rather than "returned the same result": accurate
       // across all three trip modes — identical errors, identical empty
       // success, AND the non-advancing case where the results vary textually
       // (different "no match" strings) but represent the same dead end.
       `[NB supervisor] Tool \`${toolName}\` made no progress ${repeats} times in a row ` +
-      `and has been disabled.\n\n` +
+      `in this run. A repeat of this call in this run is refused.\n\n` +
       `Underlying output (last call):\n${originalText}\n\n` +
       `Other tools remain available. Consider an alternative approach or summarize current findings ` +
       `if no path forward exists.`;
@@ -399,7 +412,7 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
    * follows that result. A write that landed with the same text the tool
    * tripped on must not be reported as a refusal, or the model acts on a false
    * picture of what now exists. The text is a record of this call, since it is
-   * replayed in later runs where the tool may be offered again. Same wording
+   * replayed in later runs. Same wording
    * rules as the trip directive: scoped to this tool, and no invitation to
    * call it again.
    */
@@ -410,8 +423,8 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     repeats: number,
   ): ToolResult {
     const directive =
-      `[NB supervisor] This call to \`${toolName}\` made no progress, so the tool was still withheld ` +
-      `after it (it had made no progress ${repeats} times in a row earlier in this run).\n\n` +
+      `[NB supervisor] This call to \`${toolName}\` made no progress. The tool had already made no ` +
+      `progress ${repeats} times in a row earlier in this run.\n\n` +
       `Underlying output (this call):\n${originalText}\n\n` +
       `Other tools remain available. Consider an alternative approach or summarize current findings ` +
       `if no path forward exists.`;
@@ -441,16 +454,21 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
         state.tripped = false;
         state.trippedContent = null;
         state.trippedRepeats = null;
-        state.trippedInput = null;
+        state.refusedInputs.clear();
+        state.refusedErrorInput = null;
         state.consecutiveRepeats = 1;
         state.nonAdvancingCalls = 0;
         state.lastFingerprint = fingerprint(call, result);
         return { type: "pass" };
       }
-      // Still stuck: dispatch does not refuse a tripped tool (see the file
-      // header), and this call did not advance, whether it ran or was stopped
-      // before reaching the tool. It gets the probation directive and the tool
-      // stays withheld.
+      // Still stuck: this call did not advance, whether it ran or was stopped
+      // before reaching the tool. It gets the probation directive and the trip
+      // holds. It still counts, except an infrastructure failure, which says
+      // nothing about the input (see the skip below).
+      if (result._meta?.[INFRA_ERROR_META_KEY] !== true) {
+        recordObservation(state, call, result);
+        refuseRepeats(state, call, result);
+      }
       const originalText = extractTextForModel(result.content).trim();
       const repeats = state.trippedRepeats ?? state.consecutiveRepeats;
       return {
@@ -465,7 +483,7 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     // premise is that a repeated identical error means the tool is
     // deterministically refusing the work — true for a schema rejection, false
     // for a throttle or a dropped transport, where the call never reached the
-    // tool's logic at all. Counting these disables the tool precisely when
+    // tool's logic at all. Counting these refuses the call precisely when
     // retrying is the correct response, and it trips fast: the ERROR fingerprint
     // ignores input, so a batch of calls with distinct arguments that all fail
     // the same infrastructural way collapses to one fingerprint.
@@ -486,10 +504,7 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     state.tripped = true;
     state.trippedContent = contentHash(result);
     state.trippedRepeats = repeats;
-    // An advancing success can only trip the identical-call streak (it clears
-    // the non-advancing budget), so this is the input every call in the streak
-    // carried.
-    state.trippedInput = isAdvancingSuccess(result) ? canonicalJson(call.input) : null;
+    refuseRepeats(state, call, result);
     const originalText = extractTextForModel(result.content).trim();
     return {
       type: "synth",
@@ -501,16 +516,22 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
 
   function repeatRefusal(call: ToolCall): ToolResult | null {
     const state = states.get(call.name);
-    if (!state?.tripped || state.trippedInput === null) return null;
-    if (canonicalJson(call.input) !== state.trippedInput) return null;
+    if (!state?.tripped) return null;
+    const input = canonicalJson(call.input);
+    const refused =
+      input === state.refusedErrorInput ||
+      state.refusedInputs.has(input) ||
+      state.refusedInputs.has(questionKey(call.input));
+    if (!refused) return null;
     // Same wording rules as the other directives: a record of this call,
     // scoped to this tool. It states what is still allowed because that is
-    // what the refusal is narrow to, not as an invitation to call again.
+    // what the refusal is narrow to, not as an invitation to call again. The
+    // count is the tool's, since the streak of an error trip spans inputs.
     const directive =
-      `[NB supervisor] This call to \`${call.name}\` was not run. The identical call (same tool, ` +
-      `same input) already ran and returned the same result ${state.trippedRepeats} times in a ` +
-      `row in this run, so it is not run again in this run, even if its answer could have ` +
-      `changed since. A call with different input is not refused.\n\n` +
+      `[NB supervisor] This call to \`${call.name}\` was not run. The tool made no progress ` +
+      `${state.trippedRepeats} times in a row in this run, and the same call (same tool, same ` +
+      `input) has already been answered without progress, so it was not run again, even if its ` +
+      `answer could have changed since. A call with different input is not refused.\n\n` +
       `Other tools remain available. Consider an alternative approach or summarize current findings ` +
       `if no path forward exists.`;
     return { content: textContent(directive), isError: true };
@@ -557,6 +578,22 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
       state.consecutiveRepeats = 1;
       state.lastFingerprint = fp;
     }
+  }
+
+  /**
+   * Refuse a repeat of `call` when its result is trip-strength evidence about
+   * that input. Called at the trip and for every counted result while tripped,
+   * so a second input that loops is refused as the first was. See WHAT IS
+   * REFUSED in the file header.
+   */
+  function refuseRepeats(state: ToolState, call: ToolCall, result: ToolResult): void {
+    if (result._meta?.[NON_ADVANCING_META_KEY] === true) {
+      if (trippedAt(state) !== null) state.refusedInputs.add(questionKey(call.input));
+      return;
+    }
+    if (state.consecutiveRepeats < maxRepeats) return;
+    if (result.isError) state.refusedErrorInput = canonicalJson(call.input);
+    else state.refusedInputs.add(canonicalJson(call.input));
   }
 
   return {

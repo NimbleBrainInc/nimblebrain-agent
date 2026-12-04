@@ -120,7 +120,19 @@ export interface ToolCall {
   id: string;
   name: string;
   input: Record<string, unknown>;
+  /** Sent as the `_meta` of the MCP `tools/call` request. Set by the engine, never by the model. */
+  _meta?: Record<string, unknown>;
 }
+
+/**
+ * Reverse-DNS `_meta` key on every `tools/call` request: an opaque id, the same
+ * for all the calls one model message made and different for every other
+ * message. Calls of one message start at different times when they are queued,
+ * so a server cannot tell from arrival that a later call was written before an
+ * earlier one was answered; this id says so. A server may ignore it, and reads
+ * it only to be stricter: the id grants nothing.
+ */
+export const MODEL_MESSAGE_ID_META_KEY = "ai.nimblebrain/model-message-id";
 
 export interface ToolResult {
   content: ContentBlock[];
@@ -184,8 +196,8 @@ export const NON_ADVANCING_META_KEY = "ai.nimblebrain/non-advancing";
  * permanent 4xx, and false for every failure in this class. An infrastructure
  * error carries no information about whether the tool would do the work; it says
  * the request didn't arrive. Retrying is the correct response, and the
- * supervisor's response (disable the tool for the rest of the run) is the one
- * thing that guarantees the work cannot finish.
+ * supervisor's response (refuse that call in this run) keeps the work from
+ * finishing.
  *
  * It matters most in exactly the case that trips the guard fastest: the ERROR
  * fingerprint deliberately ignores input, so N calls with N distinct arguments

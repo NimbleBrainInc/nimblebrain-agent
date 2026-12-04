@@ -65,6 +65,7 @@ import {
   type EventSink,
   type FinishReason,
   isModelVisible,
+  MODEL_MESSAGE_ID_META_KEY,
   type ResolvedThinking,
   SKILL_ACTIVATED_META_KEY,
   SKILL_ACTIVATED_SYNTHETIC,
@@ -932,20 +933,6 @@ function notAvailableToAgent(toolCall: LanguageModelV4ToolCall, call: ToolCall):
 }
 
 /**
- * The refusal for a checked call that repeats the exact call its tool was
- * tripped on, or null. Compared on the coerced input, which is what the
- * supervisor observed when it tripped.
- */
-function repeatOfTrip(
-  toolCall: LanguageModelV4ToolCall,
-  call: ToolCall,
-  ctx: ToolExecContext,
-): ToolExecResult | null {
-  const result = ctx.supervisor.repeatRefusal(call);
-  return result ? { toolCall, gatedCall: call, result, ms: 0 } : null;
-}
-
-/**
  * The result a held call returns in place of running: an error, because
  * nothing ran, carrying {@link SKILL_GUIDANCE_PENDING} so task accounting can
  * tell it from a failure. The guidance follows it in history.
@@ -1121,6 +1108,8 @@ interface ToolExecContext {
   promotedLastUsed: Map<string, number>;
   bumpUseCounter: () => number;
   supervisor: RunSupervisor;
+  /** One id per model message: every call the message made carries it. See {@link MODEL_MESSAGE_ID_META_KEY}. */
+  modelMessageId: string;
 }
 
 /** One tool call's outcome, consumed by buildToolResults to shape history + records. */
@@ -1365,9 +1354,8 @@ export class AgentEngine {
     const runStart = performance.now();
 
     // Per-run loop bounding. Watches tool-result repetition by fingerprint
-    // and replaces the Nth-repeat result with a synth-stop directive that
-    // tells the model to surface the error and end the run. See
-    // src/engine/supervisor.ts for the state machine.
+    // and replaces the Nth-repeat result with a directive saying the tool
+    // made no progress. See src/engine/supervisor.ts for the state machine.
     const supervisor = createRunSupervisor();
 
     // Tracks the most recent LLM call's finish reason so the run-level
@@ -1412,9 +1400,8 @@ export class AgentEngine {
         // over-budget history into a summary — see `runtime/mid-turn-compaction`).
         await this.applyHistoryRewrite(history, iteration, config);
 
-        // Drop any tool the supervisor currently has tripped and build the
-        // per-iteration model toolset + schema lookup.
-        const { modelTools, toolSchemaMap } = this.buildIterationTools(directTools, supervisor);
+        // Build the per-iteration model toolset + schema lookup.
+        const { modelTools, toolSchemaMap } = this.buildIterationTools(directTools);
 
         // 1. Apply context/prompt hooks and call LLM. The transformContext
         //    hook is also re-invoked on a context-overflow recovery (see
@@ -1619,6 +1606,7 @@ export class AgentEngine {
           promotedLastUsed,
           bumpUseCounter,
           supervisor,
+          modelMessageId: crypto.randomUUID(),
         };
         const toolResults = await this.executeToolCallsBounded(toolCalls, toolExecContext);
 
@@ -1856,21 +1844,16 @@ export class AgentEngine {
   }
 
   /**
-   * Build the per-iteration model toolset and name→schema lookup. Filters out
-   * any tool the supervisor currently has tripped: withholding the tool from
-   * the model's toolset is more reliable than telling the model "do not call
-   * this tool" via prose, because it isn't there to pick. Other tools remain
-   * available so the run can recover. Rebuilt every iteration from a fresh
-   * `snapshot()`, so a tool the supervisor un-trips comes back on its own.
+   * Build the per-iteration model toolset and name→schema lookup. Rebuilt every
+   * iteration because a promotion adds to `directTools`. A tool the supervisor
+   * has tripped stays listed, so the prompt's cached front does not change (see
+   * the supervisor's file header).
    */
-  private buildIterationTools(
-    directTools: ToolSchema[],
-    supervisor: RunSupervisor,
-  ): { modelTools: LanguageModelV4FunctionTool[]; toolSchemaMap: Map<string, ToolSchema> } {
-    const trippedSet = new Set(supervisor.snapshot().trippedTools);
-    const usableDirectTools =
-      trippedSet.size === 0 ? directTools : directTools.filter((t) => !trippedSet.has(t.name));
-    const modelTools: LanguageModelV4FunctionTool[] = usableDirectTools.map((t) => ({
+  private buildIterationTools(directTools: ToolSchema[]): {
+    modelTools: LanguageModelV4FunctionTool[];
+    toolSchemaMap: Map<string, ToolSchema>;
+  } {
+    const modelTools: LanguageModelV4FunctionTool[] = directTools.map((t) => ({
       type: "function" as const,
       name: t.name,
       description: t.description,
@@ -1878,7 +1861,7 @@ export class AgentEngine {
     }));
 
     const toolSchemaMap = new Map<string, ToolSchema>();
-    for (const t of usableDirectTools) {
+    for (const t of directTools) {
       toolSchemaMap.set(t.name, t);
     }
 
@@ -2347,19 +2330,19 @@ export class AgentEngine {
   }
 
   /**
-   * Record a held call: `tool.start` and `tool.done` like any call, so replay
-   * keeps it beside its re-issue, but marked `held` and carrying no UI binding
-   * (nothing ran, so there is no result to render). It skips everything that
-   * reads a call's outcome: execution, `afterToolCall`, the supervisor, and the
-   * promoted-tool LRU.
+   * Record a call answered without running, a held one (marked `held`) or a
+   * refused repeat: `tool.start` and `tool.done` like any call, so the client
+   * sees it and a replayed history holds its result beside the call. It
+   * carries no UI binding (nothing ran, so there is no result to render) and
+   * skips everything that reads a call's outcome: execution, `afterToolCall`,
+   * the supervisor, and the promoted-tool LRU.
    */
-  private finishHeldCall(
-    toolCall: LanguageModelV4ToolCall,
-    gatedCall: ToolCall,
-    result: ToolResult,
+  private finishUnrunCall(
+    unrun: Pick<ToolExecResult, "toolCall" | "gatedCall" | "result" | "held">,
     parsedInput: Record<string, unknown>,
     ctx: ToolExecContext,
   ): ToolExecResult {
+    const { gatedCall, result, held } = unrun;
     this.events.emit({
       type: "tool.start",
       data: { runId: ctx.runId, name: gatedCall.name, id: gatedCall.id, input: parsedInput },
@@ -2379,10 +2362,10 @@ export class AgentEngine {
         modelOutput: outputText,
         resourceLinks: [],
         verdict: { type: "pass" },
-        held: true,
+        ...(held ? { held } : {}),
       }),
     });
-    return { toolCall, gatedCall, result, ms: 0, modelOutput: outputText, held: true };
+    return { ...unrun, ms: 0, modelOutput: outputText };
   }
 
   /**
@@ -2405,10 +2388,12 @@ export class AgentEngine {
    * input that is sent. An invalid call skips the gate and carries its error
    * result. Whatever the hook returns is checked the same way again: a hook
    * may rewrite the call, and the engine dispatches only what it checked.
-   * A valid call that repeats the exact call a tool was tripped on is refused
-   * here too, before the gate (see `RunSupervisor.repeatRefusal`); every other
-   * call to a tripped tool proceeds. `refused` is a call that ends here,
-   * before tool.start.
+   * A valid call that repeats an input its tool was tripped on is not run
+   * either, and that is decided before the gate (see
+   * `RunSupervisor.repeatRefusal`, which compares the coerced input, what the
+   * supervisor observed); every other call to a tripped tool proceeds.
+   * `refused` is a call that ends here, before tool.start. `unrun` is a call
+   * answered without running and recorded: a held one or a refused repeat.
    */
   private async checkAndGate(
     toolCall: LanguageModelV4ToolCall,
@@ -2416,8 +2401,8 @@ export class AgentEngine {
     ctx: ToolExecContext,
   ): Promise<
     | { refused: ToolExecResult }
-    | { gatedCall: ToolCall; result: ToolResult; held: true }
-    | { gatedCall: ToolCall; result?: ToolResult; held?: undefined }
+    | { gatedCall: ToolCall; result: ToolResult; unrun: "held" | "repeat" }
+    | { gatedCall: ToolCall; result?: ToolResult; unrun?: undefined }
   > {
     const offered: ToolCall = {
       id: toolCall.toolCallId,
@@ -2430,11 +2415,11 @@ export class AgentEngine {
     const checked = coerceAndValidateToolInput(parsedInput, toolSchemaFor(ctx, offered.name));
     const validated: ToolCall = { ...offered, input: checked.input };
     if (checked.errorResult) return { gatedCall: validated, result: checked.errorResult };
-    const repeat = repeatOfTrip(toolCall, validated, ctx);
-    if (repeat) return { refused: repeat };
+    const repeat = ctx.supervisor.repeatRefusal(validated);
+    if (repeat) return { gatedCall: validated, result: repeat, unrun: "repeat" };
     // Ahead of the hook, so no person approves a call that is then held.
     const held = await this.holdForGuidance(validated, ctx);
-    if (held) return { gatedCall: validated, result: held, held: true };
+    if (held) return { gatedCall: validated, result: held, unrun: "held" };
     const beforeToolCall = ctx.config.hooks?.beforeToolCall;
     if (!beforeToolCall) return { gatedCall: validated };
 
@@ -2459,8 +2444,8 @@ export class AgentEngine {
     const gatedCall: ToolCall = { ...hooked, input: rechecked.input };
     if (rechecked.errorResult) return { gatedCall, result: rechecked.errorResult };
     if (gatedCall.name !== validated.name) this.recordRenamedPastHold(gatedCall.name, ctx);
-    const hookedRepeat = repeatOfTrip(toolCall, gatedCall, ctx);
-    if (hookedRepeat) return { refused: hookedRepeat };
+    const hookedRepeat = ctx.supervisor.repeatRefusal(gatedCall);
+    if (hookedRepeat) return { gatedCall, result: hookedRepeat, unrun: "repeat" };
     return { gatedCall };
   }
 
@@ -2495,8 +2480,11 @@ export class AgentEngine {
 
     const checked = await this.checkAndGate(toolCall, parsedInput, ctx);
     if ("refused" in checked) return checked.refused;
-    if (checked.held)
-      return this.finishHeldCall(toolCall, checked.gatedCall, checked.result, parsedInput, ctx);
+    if (checked.unrun) {
+      const { gatedCall, result, unrun } = checked;
+      const held = unrun === "held" ? { held: true as const } : {};
+      return this.finishUnrunCall({ toolCall, gatedCall, result, ...held }, parsedInput, ctx);
+    }
     const { gatedCall } = checked;
     let result = checked.result;
 
@@ -2531,7 +2519,11 @@ export class AgentEngine {
         // abort their in-flight RPC. Identity flows through
         // AsyncLocalStorage (`runWithRequestContext`); no principal
         // argument threads through the call.
-        result = await this.tools.execute(gatedCall, ctx.config.signal);
+        const sent: ToolCall = {
+          ...gatedCall,
+          _meta: { ...gatedCall._meta, [MODEL_MESSAGE_ID_META_KEY]: ctx.modelMessageId },
+        };
+        result = await this.tools.execute(sent, ctx.config.signal);
       } catch (err) {
         result = {
           content: textContent(err instanceof Error ? err.message : String(err)),
@@ -2558,12 +2550,9 @@ export class AgentEngine {
 
     // Supervisor sees the post-hook, post-A.3-normalization result.
     // On a trip, the replacement directive flows downstream in place
-    // of the original tool result. While it stays tripped the tool is
-    // withheld from `modelTools` on subsequent iterations (see
-    // buildIterationTools), so the model is not offered it again. Withheld is
-    // not refused: a call naming the tool still runs, and that call is how a
-    // trip clears (see the supervisor's file header). checkAndGate refuses
-    // only the exact call a success trip was made of.
+    // of the original tool result. A tripped tool stays listed and callable,
+    // and a call to it is how a trip clears; checkAndGate refuses only a
+    // repeat of the input it tripped on (see the supervisor's file header).
     const verdict = ctx.supervisor.observe(gatedCall, hookedResult);
     const finalResult = verdict.type === "synth" ? verdict.replacement : hookedResult;
 
