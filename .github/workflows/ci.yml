@@ -105,3 +105,60 @@ jobs:
           cache-scope: agent
           skip-existing: "true"
           tags: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-agent:${{ steps.tag.outputs.sha }}
+
+  # Wake the staging reconciler in the private deploy-config repo once this build's
+  # image is in ECR. The reconciler moves staging's agent workers to the newest
+  # worker commit on main with an image, writes that tag in git, and Argo syncs it.
+  # The dispatch carries no instruction: the reconciler reads ECR and main itself,
+  # and its schedule catches a dispatch that never arrives. Production workers stay
+  # pinned to release tags.
+  #
+  # Optional until configured: with any of these unset the job says so and exits green.
+  #   vars.DEPLOY_CONFIG_REPO       deploy-config repo name (same org)
+  #   vars.EDGE_BUMP_APP_ID         GitHub App allowed to dispatch to that repo
+  #   secrets.EDGE_BUMP_APP_KEY     that App's private key, held only in the
+  #                                 `deploy-config-edge` environment, which admits
+  #                                 `main` alone, so no pull_request run can read it
+  wake-staging-reconciler:
+    name: Wake staging reconciler
+    needs: [build-and-push]
+    # An empty sha means build-and-push was not configured and pushed nothing.
+    if: needs.build-and-push.result == 'success' && needs.build-and-push.outputs.sha != ''
+    runs-on: ubuntu-latest
+    environment: deploy-config-edge
+    # Authenticates with a minted App token, never GITHUB_TOKEN.
+    permissions: {}
+    steps:
+      - name: Check config
+        id: cfg
+        env:
+          APP_ID: ${{ vars.EDGE_BUMP_APP_ID }}
+          REPO: ${{ vars.DEPLOY_CONFIG_REPO }}
+          KEY: ${{ secrets.EDGE_BUMP_APP_KEY }}
+        run: |
+          if [ -n "$APP_ID" ] && [ -n "$REPO" ] && [ -n "$KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::staging wake not configured (need EDGE_BUMP_APP_ID and DEPLOY_CONFIG_REPO vars and the EDGE_BUMP_APP_KEY secret) — skipping"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mint deploy-config token
+        if: steps.cfg.outputs.enabled == 'true'
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.EDGE_BUMP_APP_ID }}
+          private-key: ${{ secrets.EDGE_BUMP_APP_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ vars.DEPLOY_CONFIG_REPO }}
+      - name: Dispatch
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          DEPLOY_CONFIG_REPO: ${{ vars.DEPLOY_CONFIG_REPO }}
+          SHA: ${{ needs.build-and-push.outputs.sha }}
+        run: |
+          # -f, not -F: -F turns an all-digit SHA into a number.
+          gh api "repos/$GITHUB_REPOSITORY_OWNER/$DEPLOY_CONFIG_REPO/dispatches" \
+            -f event_type=agent-image-pushed \
+            -f "client_payload[sha]=$SHA"
