@@ -85,6 +85,11 @@ docker run -p 8080:8080 -v ./keys:/keys:ro -e NB_AGENT_AUTH_JWKS_FILE=/keys/run-
   `_meta["ai.nimblebrain/model-message-id"]`, an opaque id shared by all the calls one model message
   made and by no others. A server can use it to tell a call written before an earlier answer from
   one written after it. It is optional to read, and grants nothing.
+- **The model's id for a call:** every `tools/call` request also carries
+  `_meta["ai.nimblebrain/tool-call-id"]`, the tool-use id the model gave that call, which is the id
+  the agent's history holds for it. A host that records the call under this id can replay it as the
+  model wrote it, so the next prompt repeats the last one and hits the provider's cache. It is
+  optional to read, and grants nothing.
 - **Repeat guard:** a tool that makes no progress several times in a row stays listed, and only a
   repeat of the input it got stuck on is refused. A different input, or another tool, still runs;
   `maxIterations` ends a turn that keeps going (`src/engine/supervisor.ts`).

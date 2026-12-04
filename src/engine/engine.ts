@@ -73,6 +73,7 @@ import {
   SKILL_SUPPRESSION_META_KEY,
   type StopReason,
   type ThinkingEffort,
+  TOOL_CALL_ID_META_KEY,
   type ToolCall,
   type ToolCallRecord,
   type ToolResult,
@@ -2521,7 +2522,11 @@ export class AgentEngine {
         // argument threads through the call.
         const sent: ToolCall = {
           ...gatedCall,
-          _meta: { ...gatedCall._meta, [MODEL_MESSAGE_ID_META_KEY]: ctx.modelMessageId },
+          _meta: {
+            ...gatedCall._meta,
+            [MODEL_MESSAGE_ID_META_KEY]: ctx.modelMessageId,
+            [TOOL_CALL_ID_META_KEY]: toolCall.toolCallId,
+          },
         };
         result = await this.tools.execute(sent, ctx.config.signal);
       } catch (err) {

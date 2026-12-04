@@ -134,6 +134,15 @@ export interface ToolCall {
  */
 export const MODEL_MESSAGE_ID_META_KEY = "ai.nimblebrain/model-message-id";
 
+/**
+ * Reverse-DNS `_meta` key on every `tools/call` request: the tool-use id the
+ * model gave this call, the id the agent's history holds for it. A host that
+ * records the call under this id replays it as the model wrote it, so a later
+ * prompt repeats the earlier one byte for byte. The id is a label: it grants
+ * nothing, and a host may ignore it.
+ */
+export const TOOL_CALL_ID_META_KEY = "ai.nimblebrain/tool-call-id";
+
 export interface ToolResult {
   content: ContentBlock[];
   structuredContent?: Record<string, unknown>;

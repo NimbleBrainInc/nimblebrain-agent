@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
 import { connectMcpToolRouter, type McpToolRouter } from "../../src/acp/mcp-tool-router.ts";
 import { AgentEngine } from "../../src/engine/engine.ts";
-import { MODEL_MESSAGE_ID_META_KEY } from "../../src/engine/types.ts";
+import { MODEL_MESSAGE_ID_META_KEY, TOOL_CALL_ID_META_KEY } from "../../src/engine/types.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 
 interface Received {
@@ -108,5 +108,33 @@ describe("the model message id on tools/call", () => {
 
   test("is the documented key", () => {
     expect(MODEL_MESSAGE_ID_META_KEY).toBe("ai.nimblebrain/model-message-id");
+  });
+});
+
+describe("the tool-call id on tools/call", () => {
+  test("is the tool-use id the model gave each call", async () => {
+    const one = await server("listed");
+    router = await connectMcpToolRouter([one.reachable]);
+    await run(router, [["listed", "listed"], ["unlisted"]]);
+
+    expect(one.received.map((r) => r.meta?.[TOOL_CALL_ID_META_KEY])).toEqual([
+      "c1-0",
+      "c1-1",
+      "c2-0",
+    ]);
+  });
+
+  test("rides beside the model message id on the same request", async () => {
+    const one = await server("listed");
+    router = await connectMcpToolRouter([one.reachable]);
+    await run(router, [["listed"]]);
+
+    const [meta] = one.received.map((r) => r.meta);
+    expect(meta?.[TOOL_CALL_ID_META_KEY]).toBe("c1-0");
+    expect(typeof meta?.[MODEL_MESSAGE_ID_META_KEY]).toBe("string");
+  });
+
+  test("is the documented key", () => {
+    expect(TOOL_CALL_ID_META_KEY).toBe("ai.nimblebrain/tool-call-id");
   });
 });
