@@ -69,16 +69,24 @@ export async function connectMcpToolRouter(servers: ReachableMcpServer[]): Promi
     throw err;
   }
 
+  // A server may take calls to tools it does not list, and is the one that knows
+  // which. With one server its answer is the answer; with more, an unlisted name
+  // has no owner.
+  const only = connections.length === 1 ? connections[0]?.client : undefined;
   const allTools = connections.flatMap((c) => c.tools);
   return {
     availableTools: async () => allTools,
     async execute(call: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
-      const client = owner.get(call.name);
+      const client = owner.get(call.name) ?? only;
       if (!client) {
         return { content: [{ type: "text", text: `Unknown tool: ${call.name}` }], isError: true };
       }
       const result = await client.callTool(
-        { name: call.name, arguments: call.input },
+        {
+          name: call.name,
+          arguments: call.input,
+          ...(call._meta ? { _meta: call._meta } : {}),
+        },
         signal ? { signal } : undefined,
       );
       return {
