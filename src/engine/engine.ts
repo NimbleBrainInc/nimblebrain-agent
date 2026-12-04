@@ -1534,7 +1534,7 @@ export class AgentEngine {
         const llmMs = Math.round(performance.now() - llmStart);
 
         // Accumulate text output (add newline between turns if needed).
-        output = this.accumulateAssistantText(output, response.content, runId);
+        output = this.accumulateAssistantText(output, response.content);
 
         const turnUsage = computeTurnUsage(response.usage);
         addUsage(cumulativeUsage, turnUsage);
@@ -1983,14 +1983,16 @@ export class AgentEngine {
   private accumulateAssistantText(
     currentOutput: string,
     content: LanguageModelV4Content[],
-    runId: string,
   ): string {
     let output = currentOutput;
     for (const block of content) {
       if (block.type === "text") {
+        // The separator joins segments in the run's output only. It is never
+        // streamed: a host records each streamed segment as the assistant
+        // message it replays, so a streamed separator would change that
+        // message's bytes and break the prompt cache on the next turn.
         if (output.length > 0 && !output.endsWith("\n") && block.text.length > 0) {
           output += "\n\n";
-          this.events.emit({ type: "text.delta", data: { runId, text: "\n\n" } });
         }
         output += block.text;
       }
