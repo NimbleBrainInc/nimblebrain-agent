@@ -15,7 +15,12 @@
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
-import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
+import type {
+  LanguageModelV4,
+  LanguageModelV4Message,
+  LanguageModelV4Reasoning,
+  LanguageModelV4ReasoningPart,
+} from "@ai-sdk/provider";
 import { contextHooks, type TurnContext } from "../context/hooks.ts";
 import { AgentEngine } from "../engine/engine.ts";
 import type {
@@ -46,6 +51,7 @@ import {
 import {
   decodeMessages,
   type ModelCallUsage,
+  PROVIDER_METADATA_META_KEY,
   promptToUserMessage,
   REPLACED_OPTIONS,
   SESSION_META_KEY,
@@ -442,13 +448,27 @@ function createUpdateStream(client: acp.AgentContext, sessionId: string) {
           send({
             sessionUpdate: "agent_message_chunk",
             content: { type: "text", text: event.data.text },
+            messageId: event.data.messageId,
           });
           return;
         case "reasoning.delta":
           send({
             sessionUpdate: "agent_thought_chunk",
             content: { type: "text", text: event.data.text },
+            messageId: event.data.messageId,
           });
+          return;
+        case "reasoning.done":
+          // The block's closer: its metadata only arrives once its last delta
+          // is out. A block without metadata closes with nothing.
+          if (event.data.providerMetadata) {
+            send({
+              sessionUpdate: "agent_thought_chunk",
+              content: { type: "text", text: "" },
+              messageId: event.data.messageId,
+              _meta: { [PROVIDER_METADATA_META_KEY]: event.data.providerMetadata },
+            });
+          }
           return;
         case "tool.start":
           send({
@@ -481,6 +501,19 @@ function createUpdateStream(client: acp.AgentContext, sessionId: string) {
  * content, then its tool results in one tool message, so a second prompt in
  * the same session sees what the first did.
  */
+/**
+ * A reasoning block as the prompt takes it back: its provider metadata (a
+ * signature, redacted data) becomes the part's provider options, without which
+ * the provider refuses or drops the block on replay.
+ */
+function replayReasoning(b: LanguageModelV4Reasoning): LanguageModelV4ReasoningPart {
+  return {
+    type: "reasoning",
+    text: b.text,
+    ...(b.providerMetadata ? { providerOptions: b.providerMetadata } : {}),
+  };
+}
+
 function recordHistory(history: LanguageModelV4Message[], event: EngineEvent): void {
   if (event.type === "llm.done") {
     const content = event.data.content.filter(
@@ -499,7 +532,7 @@ function recordHistory(history: LanguageModelV4Message[], event: EngineEvent): v
               }
             : b.type === "text"
               ? { type: "text" as const, text: b.text }
-              : { type: "reasoning" as const, text: b.text },
+              : replayReasoning(b),
         ),
       });
     }

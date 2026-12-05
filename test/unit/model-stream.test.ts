@@ -918,3 +918,95 @@ describe("callModel + @ai-sdk/anthropic — overloaded_error sent inside the str
     expect(result.finishReason.unified).toBe("stop");
   });
 });
+
+describe("callModel — reasoning block close", () => {
+  function stream(parts: LanguageModelV4StreamPart[]): ReadableStream<LanguageModelV4StreamPart> {
+    return new ReadableStream({
+      start(controller) {
+        for (const part of parts) controller.enqueue(part);
+        controller.close();
+      },
+    });
+  }
+  const finish: LanguageModelV4StreamPart = {
+    type: "finish",
+    usage: USAGE,
+    finishReason: { unified: "stop", raw: undefined },
+  };
+
+  it("reports each block's merged metadata in stream order, after its deltas", async () => {
+    const order: string[] = [];
+    const closed: unknown[] = [];
+    const parts: LanguageModelV4StreamPart[] = [
+      { type: "stream-start", warnings: [] },
+      { type: "reasoning-start", id: "r0" },
+      { type: "reasoning-delta", id: "r0", delta: "think" },
+      {
+        type: "reasoning-delta",
+        id: "r0",
+        delta: "",
+        providerMetadata: { anthropic: { signature: "sig" } },
+      },
+      { type: "reasoning-end", id: "r0" },
+      { type: "text-start", id: "t0" },
+      { type: "text-delta", id: "t0", delta: "answer" },
+      { type: "text-end", id: "t0" },
+      // Redacted thinking: metadata on the start, no deltas.
+      {
+        type: "reasoning-start",
+        id: "r1",
+        providerMetadata: { anthropic: { redactedData: "opaque" } },
+      },
+      { type: "reasoning-end", id: "r1" },
+      finish,
+    ];
+    await callModel(
+      scriptedModel([() => stream(parts)]),
+      userPrompt("x"),
+      (t) => order.push(`text:${t}`),
+      (t) => order.push(`reasoning:${t}`),
+      undefined,
+      undefined,
+      undefined,
+      (metadata) => {
+        order.push("reasoning-end");
+        closed.push(metadata);
+      },
+    );
+    expect(order).toEqual([
+      "reasoning:think",
+      "reasoning:",
+      "reasoning-end",
+      "text:answer",
+      "reasoning-end",
+    ]);
+    expect(closed).toEqual([
+      { anthropic: { signature: "sig" } },
+      { anthropic: { redactedData: "opaque" } },
+    ]);
+  });
+
+  it("reports a block without metadata with none", async () => {
+    const closed: unknown[] = [];
+    await callModel(
+      scriptedModel([
+        () =>
+          stream([
+            { type: "stream-start", warnings: [] },
+            { type: "reasoning-start", id: "r0" },
+            { type: "reasoning-delta", id: "r0", delta: "plain" },
+            { type: "reasoning-end", id: "r0" },
+            finish,
+          ]),
+      ]),
+      userPrompt("x"),
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (metadata) => closed.push(metadata),
+    );
+    expect(closed).toEqual([undefined]);
+  });
+});

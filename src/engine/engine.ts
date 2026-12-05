@@ -1465,6 +1465,9 @@ export class AgentEngine {
         // `llm.done` alongside the provider's reported usage — the pair is
         // what makes estimator drift measurable instead of inferred.
         let estimatedInputTokens = 0;
+        // One id per model message: its streamed text and reasoning, and every
+        // tool call it makes, carry it.
+        const modelMessageId = crypto.randomUUID();
         const callOnce = (msgs: LanguageModelV4Message[]) => {
           // Provider-scoped prompt-cache policy: places the rolling step-anchor
           // + tail breakpoints (Anthropic) so the growing prefix is read back,
@@ -1507,11 +1510,25 @@ export class AgentEngine {
                     ? { providerOptions: callProviderOptions }
                     : {}),
                 },
-                (text) => this.events.emit({ type: "text.delta", data: { runId, text } }),
-                (text) => this.events.emit({ type: "reasoning.delta", data: { runId, text } }),
+                (text) =>
+                  this.events.emit({
+                    type: "text.delta",
+                    data: { runId, messageId: modelMessageId, text },
+                  }),
+                (text) =>
+                  this.events.emit({
+                    type: "reasoning.delta",
+                    data: { runId, messageId: modelMessageId, text },
+                  }),
                 (id, name) =>
                   this.events.emit({ type: "tool.preparing", data: { runId, id, name } }),
                 (id) => this.events.emit({ type: "tool.preparing.done", data: { runId, id } }),
+                undefined,
+                (providerMetadata) =>
+                  this.events.emit({
+                    type: "reasoning.done",
+                    data: { runId, messageId: modelMessageId, providerMetadata },
+                  }),
               ),
             // Defaults preserved; only the new fourth arg matters here.
             // The retry backoff sleep aborts on `config.signal` so a
@@ -1607,7 +1624,7 @@ export class AgentEngine {
           promotedLastUsed,
           bumpUseCounter,
           supervisor,
-          modelMessageId: crypto.randomUUID(),
+          modelMessageId,
         };
         const toolResults = await this.executeToolCallsBounded(toolCalls, toolExecContext);
 

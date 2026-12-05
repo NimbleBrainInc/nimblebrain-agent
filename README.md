@@ -98,7 +98,16 @@ docker run -p 8080:8080 -v ./keys:/keys:ro -e NB_AGENT_AUTH_JWKS_FILE=/keys/run-
   session names another or turns the fold off (`compaction`). The summary's usage is part of the
   turn's usage.
 - **Streaming:** message text as `agent_message_chunk`, reasoning as `agent_thought_chunk`, and each
-  tool call as `tool_call` / `tool_call_update`.
+  tool call as `tool_call` / `tool_call_update`. Every message and thought chunk carries ACP's
+  `messageId`: the id of the model message it belongs to, the same id that message's `tools/call`
+  requests carry as `ai.nimblebrain/model-message-id`.
+- **Reasoning metadata:** a reasoning block the provider signed or redacted ends with one more
+  `agent_thought_chunk`, with empty text and `_meta["ai.nimblebrain/provider-metadata"]`, the
+  block's provider metadata (an Anthropic signature or redacted data, OpenAI encrypted content),
+  passed through as the provider sent it. It comes after the block's last delta and before
+  anything the model wrote after the block, including its tool calls. A block without metadata
+  closes with no such chunk. A host that keeps the conversation records it on the reasoning, so a
+  later prompt replays the block as the model wrote it. It is optional to read, and grants nothing.
 - **Cancellation:** `session/cancel` stops the turn, including a tool call in flight; the turn
   answers `cancelled`, with the usage of the model calls that finished before the cancel.
 - **Multi-turn:** a session keeps its own history across prompts.

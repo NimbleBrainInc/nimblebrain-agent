@@ -138,6 +138,7 @@ interface StreamCallbacks {
   onReasoningDelta?: (text: string) => void;
   onToolInputStart?: (id: string, toolName: string) => void;
   onToolInputEnd?: (id: string) => void;
+  onReasoningEnd?: (providerMetadata: SharedV4ProviderMetadata | undefined) => void;
 }
 
 /** Mutable accumulator folded over the stream parts to build a StreamResult. */
@@ -178,6 +179,7 @@ export async function callModel(
   onToolInputStart?: (id: string, toolName: string) => void,
   onToolInputEnd?: (id: string) => void,
   watchdogConfig: StreamWatchdogConfig = {},
+  onReasoningEnd?: (providerMetadata: SharedV4ProviderMetadata | undefined) => void,
 ): Promise<StreamResult> {
   return withSpan(
     "llm.call",
@@ -191,6 +193,7 @@ export async function callModel(
         onToolInputStart,
         onToolInputEnd,
         watchdogConfig,
+        onReasoningEnd,
       );
       span.setAttrs({
         "llm.tokens.input": result.usage.inputTokens.total ?? 0,
@@ -225,6 +228,13 @@ async function callModelInner(
   onToolInputStart?: (id: string, toolName: string) => void,
   onToolInputEnd?: (id: string) => void,
   watchdogConfig: StreamWatchdogConfig = {},
+  /**
+   * Called once per reasoning block as it closes, with the block's merged
+   * provider metadata (Anthropic's signature or redacted data arrive only
+   * here, after the last delta). Fires in stream order, so it lands after the
+   * block's deltas and before anything streamed after the block.
+   */
+  onReasoningEnd?: (providerMetadata: SharedV4ProviderMetadata | undefined) => void,
 ): Promise<StreamResult> {
   const firstContentMs = watchdogConfig.firstContentMs ?? MODEL_STREAM_FIRST_CONTENT_TIMEOUT_MS;
   const idleMs = watchdogConfig.idleMs ?? MODEL_STREAM_IDLE_TIMEOUT_MS;
@@ -250,6 +260,7 @@ async function callModelInner(
     onReasoningDelta,
     onToolInputStart,
     onToolInputEnd,
+    onReasoningEnd,
   };
 
   const watchdog = createStreamWatchdog(options.abortSignal, { firstContentMs, idleMs });
@@ -291,7 +302,7 @@ async function callModelInner(
 
   // Drain any in-flight accumulators that didn't see their -end part.
   flushText(state);
-  flushReasoning(state);
+  flushReasoning(state, callbacks);
 
   return {
     content: state.content,
@@ -538,7 +549,7 @@ function applyPart(
       break;
 
     case "reasoning-end":
-      flushReasoning(state);
+      flushReasoning(state, callbacks);
       break;
 
     // Tool-input parts: surface model-side tool intent before the
@@ -576,9 +587,13 @@ function flushText(state: StreamState): void {
   state.accumulatedText = "";
 }
 
-/** Push the buffered reasoning block (with any provider metadata) if present, then reset. */
-function flushReasoning(state: StreamState): void {
+/**
+ * Push the buffered reasoning block (with any provider metadata) if present,
+ * tell `onReasoningEnd` it closed, then reset.
+ */
+function flushReasoning(state: StreamState, callbacks: StreamCallbacks): void {
   if (state.accumulatedReasoning || state.reasoningProviderMetadata) {
+    callbacks.onReasoningEnd?.(state.reasoningProviderMetadata);
     state.content.push({
       type: "reasoning",
       text: state.accumulatedReasoning,

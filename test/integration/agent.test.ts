@@ -10,6 +10,7 @@ import { createAgent } from "../../src/acp/agent.ts";
 import {
   encodeMessages,
   MODEL_ERROR_KEY,
+  PROVIDER_METADATA_META_KEY,
   SESSION_META_KEY,
   type SessionSettings,
   STOP_REASON_META_KEY,
@@ -563,6 +564,91 @@ describe("the agent with tools on the ACP connection", () => {
     // A client that owns the conversation records a call's text on the message
     // that made the call, so the text must arrive before the call does.
     expect(textAtCall).toBe("Let me look that up.");
+    s.close();
+  });
+
+  test("a signed reasoning block closes with its metadata after its deltas and before the call", async () => {
+    const signature = { anthropic: { signature: "sig_1" } };
+    const { model } = recording([
+      {
+        reasoning: "Look the order up.",
+        reasoningProviderMetadata: signature,
+        text: "Let me look that up.",
+        toolCalls: [{ toolCallId: "t1", toolName: "lookup_order", input: '{"orderId":"8812"}' }],
+      },
+      { text: "Order 8812 shipped." },
+    ]);
+    const seen: acp.SessionUpdate[] = [];
+    let atCall: acp.SessionUpdate[] = [];
+    const overAcp = acpStubMcp((input) => {
+      atCall = [...seen];
+      return `order ${input.orderId} shipped`;
+    });
+    const s = await session(model, undefined, (u) => seen.push(u), overAcp);
+
+    await s.prompt("Where is order 8812?");
+
+    const chunks = atCall.flatMap((u) =>
+      (u.sessionUpdate === "agent_thought_chunk" || u.sessionUpdate === "agent_message_chunk") &&
+      u.content.type === "text"
+        ? [{ kind: u.sessionUpdate, text: u.content.text, messageId: u.messageId, meta: u._meta }]
+        : [],
+    );
+    const closers = chunks.filter((c) => c.meta?.[PROVIDER_METADATA_META_KEY] !== undefined);
+    expect(closers).toHaveLength(1);
+    const closer = chunks.indexOf(closers[0] as (typeof chunks)[number]);
+    // After every thought delta, before the message text, and on the client before the call.
+    expect(chunks.slice(0, closer).every((c) => c.kind === "agent_thought_chunk")).toBe(true);
+    expect(
+      chunks
+        .slice(0, closer)
+        .map((c) => c.text)
+        .join(""),
+    ).toBe("Look the order up.");
+    expect(chunks[closer]).toMatchObject({ kind: "agent_thought_chunk", text: "" });
+    expect(chunks[closer]?.meta?.[PROVIDER_METADATA_META_KEY]).toEqual(signature);
+    expect(chunks.slice(closer + 1).map((c) => c.kind)).toEqual(["agent_message_chunk"]);
+    // Every chunk of one model message carries that message's id.
+    const ids = new Set(chunks.map((c) => c.messageId));
+    expect(ids.size).toBe(1);
+    expect([...ids][0]).toEqual(expect.any(String));
+    const after = seen
+      .slice(atCall.length)
+      .flatMap((u) => (u.sessionUpdate === "agent_message_chunk" ? [u.messageId] : []));
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.every((id) => id && !ids.has(id))).toBe(true);
+    s.close();
+  });
+
+  test("a reasoning block without provider metadata sends no closing chunk", async () => {
+    const { model } = recording([{ reasoning: "Plain thought.", text: "Done." }]);
+    const s = await session(model);
+
+    await s.prompt("go");
+
+    const thoughts = s.updates.filter((u) => u.sessionUpdate === "agent_thought_chunk");
+    expect(thoughts.length).toBeGreaterThan(0);
+    expect(thoughts.every((u) => u._meta?.[PROVIDER_METADATA_META_KEY] === undefined)).toBe(true);
+    s.close();
+  });
+
+  test("a later prompt in the session replays reasoning with its provider metadata", async () => {
+    const signature = { anthropic: { signature: "sig_1" } };
+    const { model, prompts } = recording([
+      { reasoning: "Think first.", reasoningProviderMetadata: signature, text: "First." },
+      { text: "Second." },
+    ]);
+    const s = await session(model);
+
+    await s.prompt("one");
+    await s.prompt("two");
+
+    const assistant = prompts[1]?.find((m) => m.role === "assistant");
+    expect(assistant?.content[0]).toEqual({
+      type: "reasoning",
+      text: "Think first.",
+      providerOptions: signature,
+    });
     s.close();
   });
 
