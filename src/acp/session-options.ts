@@ -32,6 +32,17 @@ import type { TokenUsage } from "../usage/types.ts";
 /** On `session/new`: the client's options for the session. */
 export const SESSION_META_KEY = "nimblebrain-agent/session";
 
+/**
+ * On the `agent_thought_chunk` that closes a reasoning block: the block's
+ * provider metadata (Anthropic's signature or redacted data, OpenAI's
+ * encrypted content), exactly as the provider sent it. The closing chunk has
+ * empty text, comes after the block's last delta, and is sent only when the
+ * block has metadata. A client that keeps the conversation records it on the
+ * reasoning so a later prompt can replay the block as the model wrote it. It
+ * grants nothing, and a client may ignore it.
+ */
+export const PROVIDER_METADATA_META_KEY = "ai.nimblebrain/provider-metadata";
+
 /** On a `session/prompt` response: the engine's own stop reason. */
 export const STOP_REASON_META_KEY = "nimblebrain-agent/stopReason";
 

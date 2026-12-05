@@ -15,7 +15,11 @@
 // we own, and the bug class is a wrong shape, which the compiler catches.
 // ---------------------------------------------------------------------------
 
-import type { LanguageModelV4Content, LanguageModelV4Message } from "@ai-sdk/provider";
+import type {
+  LanguageModelV4Content,
+  LanguageModelV4Message,
+  SharedV4ProviderMetadata,
+} from "@ai-sdk/provider";
 import { type Static, type TSchema, Type } from "@sinclair/typebox";
 import type { TokenUsage } from "../../usage/types.ts";
 import type { ResourceLinkInfo } from "../content-helpers.ts";
@@ -211,9 +215,26 @@ export type RunErrorPayload = Static<typeof RunErrorPayload>;
 /** A piece of streamed model text (`text.delta`) or reasoning (`reasoning.delta`). */
 export const TextDeltaPayload = Type.Object({
   runId: Type.String(),
+  messageId: Type.String({
+    description: "The model message the text belongs to: the id its tool calls carry.",
+  }),
   text: Type.String(),
 });
 export type TextDeltaPayload = Static<typeof TextDeltaPayload>;
+
+/** A reasoning block closed, after its last `reasoning.delta`. */
+export const ReasoningDonePayload = Type.Object({
+  runId: Type.String(),
+  messageId: Type.String({
+    description: "The model message the block belongs to: the id its tool calls carry.",
+  }),
+  providerMetadata: maybe(
+    opaque<SharedV4ProviderMetadata>(
+      "The block's provider metadata (a signature, redacted or encrypted content), as the provider sent it.",
+    ),
+  ),
+});
+export type ReasoningDonePayload = Static<typeof ReasoningDonePayload>;
 
 /** The model began streaming a tool call's arguments. */
 export const ToolPreparingPayload = Type.Object({
@@ -364,6 +385,7 @@ export interface EngineEventPayloads {
   "run.error": RunErrorPayload;
   "text.delta": TextDeltaPayload;
   "reasoning.delta": TextDeltaPayload;
+  "reasoning.done": ReasoningDonePayload;
   "tool.preparing": ToolPreparingPayload;
   "tool.preparing.done": ToolPreparingDonePayload;
   "tool.start": ToolStartPayload;
