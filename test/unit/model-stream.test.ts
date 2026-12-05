@@ -1009,4 +1009,36 @@ describe("callModel — reasoning block close", () => {
     );
     expect(closed).toEqual([undefined]);
   });
+
+  it("includes metadata that arrives on the end part", async () => {
+    const closed: unknown[] = [];
+    const result = await callModel(
+      scriptedModel([
+        () =>
+          stream([
+            { type: "stream-start", warnings: [] },
+            { type: "reasoning-start", id: "r0", providerMetadata: { openai: { itemId: "rs_1" } } },
+            { type: "reasoning-delta", id: "r0", delta: "plain" },
+            {
+              type: "reasoning-end",
+              id: "r0",
+              providerMetadata: { openai: { itemId: "rs_1", reasoningEncryptedContent: "enc" } },
+            },
+            finish,
+          ]),
+      ]),
+      userPrompt("x"),
+      () => {},
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      (metadata) => closed.push(metadata),
+    );
+    const expected = { openai: { itemId: "rs_1", reasoningEncryptedContent: "enc" } };
+    expect(closed).toEqual([expected]);
+    expect(result.content).toEqual([
+      { type: "reasoning", text: "plain", providerMetadata: expected },
+    ]);
+  });
 });

@@ -549,6 +549,13 @@ function applyPart(
       break;
 
     case "reasoning-end":
+      // OpenAI Responses sends its encrypted reasoning content on the end part.
+      if (part.providerMetadata) {
+        state.reasoningProviderMetadata = mergeProviderMetadata(
+          state.reasoningProviderMetadata,
+          part.providerMetadata,
+        );
+      }
       flushReasoning(state, callbacks);
       break;
 
