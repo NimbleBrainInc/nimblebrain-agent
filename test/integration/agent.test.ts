@@ -542,6 +542,30 @@ describe("the agent with tools on the ACP connection", () => {
     s.close();
   });
 
+  test("text the model writes before a tool call reaches the client before the call", async () => {
+    const { model } = recording([
+      {
+        text: "Let me look that up.",
+        toolCalls: [{ toolCallId: "t1", toolName: "lookup_order", input: '{"orderId":"8812"}' }],
+      },
+      { text: "Order 8812 shipped." },
+    ]);
+    const seen: acp.SessionUpdate[] = [];
+    let textAtCall = "";
+    const overAcp = acpStubMcp((input) => {
+      textAtCall = text(seen);
+      return `order ${input.orderId} shipped`;
+    });
+    const s = await session(model, undefined, (u) => seen.push(u), overAcp);
+
+    await s.prompt("Where is order 8812?");
+
+    // A client that owns the conversation records a call's text on the message
+    // that made the call, so the text must arrive before the call does.
+    expect(textAtCall).toBe("Let me look that up.");
+    s.close();
+  });
+
   test("a cancel mid-tool ends the turn as cancelled and cancels the client's call", async () => {
     const { model } = recording([
       { toolCalls: [{ toolCallId: "t1", toolName: "lookup_order", input: '{"orderId":"1"}' }] },

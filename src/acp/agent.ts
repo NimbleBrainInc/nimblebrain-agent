@@ -18,7 +18,13 @@ import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { LanguageModelV4, LanguageModelV4Message } from "@ai-sdk/provider";
 import { contextHooks, type TurnContext } from "../context/hooks.ts";
 import { AgentEngine } from "../engine/engine.ts";
-import type { EngineConfig, EngineEvent, EventSink, StopReason } from "../engine/types.ts";
+import type {
+  EngineConfig,
+  EngineEvent,
+  EventSink,
+  StopReason,
+  ToolRouter,
+} from "../engine/types.ts";
 import type { ModelAccess, ModelResolver } from "../model/resolve.ts";
 import { log } from "../observability/log.ts";
 import { addUsage, type TokenUsage } from "../usage/types.ts";
@@ -176,7 +182,11 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
           ),
         }),
       };
-      const engine = new AgentEngine(languageModel, session.router, sink);
+      const engine = new AgentEngine(
+        languageModel,
+        afterUpdates(session.router, updates.drained),
+        sink,
+      );
       const started = performance.now();
       const turnFields = () => ({
         session_id: ctx.params.sessionId,
@@ -395,6 +405,22 @@ function reachable(server: acp.McpServer, client: acp.AgentContext): ReachableMc
     undefined,
     `MCP server ${server.name}: only http and acp are supported`,
   );
+}
+
+/**
+ * A router whose every call first waits for the session updates already
+ * streamed. Updates go out on their own chain, so without the wait a tool call
+ * can reach the client ahead of the text the model wrote before it, and a
+ * client that owns the conversation would record that text on a later message.
+ */
+export function afterUpdates(router: ToolRouter, drained: () => Promise<void>): ToolRouter {
+  return {
+    availableTools: () => router.availableTools(),
+    async execute(call, signal) {
+      await drained();
+      return router.execute(call, signal);
+    },
+  };
 }
 
 /**
