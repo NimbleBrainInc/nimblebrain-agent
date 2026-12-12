@@ -21,13 +21,14 @@ Point an ACP client at that command. A session runs on these defaults:
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `NB_AGENT_MODEL` | `provider:model`: `anthropic`, `openai`, `google`, `xai`, `nebius` or `greenpt` | `anthropic:claude-sonnet-4-6` |
+| `NB_AGENT_MODEL` | `provider:model`: `anthropic`, `openai`, `google`, `xai`, `nebius`, `greenpt` or `cloudflare` | `anthropic:claude-sonnet-4-6` |
 | `NB_AGENT_SYSTEM_PROMPT` | The system prompt | a short general one |
 | `NB_AGENT_MAX_ITERATIONS` | Loop iterations per turn (at most 50) | 25 |
 | `NB_AGENT_MAX_INPUT_TOKENS` | Input-token cap per model call | 500000 |
 | `NB_AGENT_MAX_OUTPUT_TOKENS` | Output-token cap per model call | the model's own limit |
-| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `XAI_API_KEY`, `NEBIUS_API_KEY`, `GREENPT_API_KEY` | The provider's key | none |
-| `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GENERATIVE_AI_BASE_URL`, `XAI_BASE_URL`, `NEBIUS_BASE_URL`, `GREENPT_BASE_URL` | Send that provider's calls to a gateway instead | the provider's |
+| `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `XAI_API_KEY`, `NEBIUS_API_KEY`, `GREENPT_API_KEY`, `CLOUDFLARE_API_KEY` | The provider's key | none |
+| `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GENERATIVE_AI_BASE_URL`, `XAI_BASE_URL`, `NEBIUS_BASE_URL`, `GREENPT_BASE_URL`, `CLOUDFLARE_BASE_URL` | Send that provider's calls to a gateway instead | the provider's |
+| `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account Workers AI runs under, which its endpoint carries; not needed with `CLOUDFLARE_BASE_URL` or a `providers/set` route | none |
 
 ### As a worker
 

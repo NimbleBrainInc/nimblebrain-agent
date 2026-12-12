@@ -14,6 +14,7 @@ import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { createXai } from "@ai-sdk/xai";
 import { defaultSettingsMiddleware, wrapLanguageModel } from "ai";
+import { cloudflareRequestBody } from "./cloudflare-request-body.ts";
 import { wrapFetchWithLiveness } from "./fetch-liveness.ts";
 import { googleStreamErrorMiddleware } from "./google-stream-error.ts";
 
@@ -43,11 +44,20 @@ export type ModelResolver = (model: string, access?: ModelAccess) => LanguageMod
 type Env = Record<string, string | undefined>;
 
 /** The providers nimblebrain-agent speaks, by the provider half of a model string. */
-export const PROVIDERS = ["anthropic", "openai", "google", "xai", "nebius", "greenpt"] as const;
+export const PROVIDERS = [
+  "anthropic",
+  "openai",
+  "google",
+  "xai",
+  "nebius",
+  "greenpt",
+  "cloudflare",
+] as const;
 
 /**
- * Each provider's API protocol, in ACP's `providers/*` terms. xAI, Nebius and
- * GreenPT speak OpenAI's API; Gemini's has no well-known name, so it is named.
+ * Each provider's API protocol, in ACP's `providers/*` terms. xAI, Nebius,
+ * GreenPT and Cloudflare speak OpenAI's API; Gemini's has no well-known name,
+ * so it is named.
  */
 export const PROVIDER_PROTOCOLS: Record<(typeof PROVIDERS)[number], string> = {
   anthropic: "anthropic",
@@ -56,10 +66,15 @@ export const PROVIDER_PROTOCOLS: Record<(typeof PROVIDERS)[number], string> = {
   xai: "openai",
   nebius: "openai",
   greenpt: "openai",
+  cloudflare: "openai",
 };
 
-/** Where each provider's calls go when neither the session nor the process says. */
-const DEFAULT_BASE_URLS: Record<(typeof PROVIDERS)[number], string> = {
+/**
+ * Where each provider's calls go when neither the session nor the process says.
+ * Cloudflare's endpoint carries the account, so it has no fixed one
+ * ({@link cloudflareBaseUrl}).
+ */
+const DEFAULT_BASE_URLS: Record<Exclude<(typeof PROVIDERS)[number], "cloudflare">, string> = {
   anthropic: "https://api.anthropic.com/v1",
   openai: "https://api.openai.com/v1",
   google: "https://generativelanguage.googleapis.com/v1beta",
@@ -76,11 +91,24 @@ const BASE_URL_VARS: Record<(typeof PROVIDERS)[number], string> = {
   xai: "XAI_BASE_URL",
   nebius: "NEBIUS_BASE_URL",
   greenpt: "GREENPT_BASE_URL",
+  cloudflare: "CLOUDFLARE_BASE_URL",
 };
 
-/** Where a provider's calls go on the process's own configuration. */
+/** Cloudflare Workers AI's OpenAI-compatible endpoint, under the account. */
+function cloudflareBaseUrl(accountId: string): string {
+  return `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai/v1`;
+}
+
+/**
+ * Where a provider's calls go on the process's own configuration. Cloudflare's,
+ * with no base URL set, is built from `CLOUDFLARE_ACCOUNT_ID`, and names the
+ * variable when that is unset too.
+ */
 export function processBaseUrl(provider: (typeof PROVIDERS)[number], env: Env): string {
-  return env[BASE_URL_VARS[provider]] ?? DEFAULT_BASE_URLS[provider];
+  const set = env[BASE_URL_VARS[provider]];
+  if (set) return set;
+  if (provider !== "cloudflare") return DEFAULT_BASE_URLS[provider];
+  return cloudflareBaseUrl(env.CLOUDFLARE_ACCOUNT_ID ?? "<CLOUDFLARE_ACCOUNT_ID>");
 }
 
 /** GreenPT's OpenAI-compatible endpoint. */
@@ -215,6 +243,19 @@ function resolveModel(model: string, env: Env, access?: ModelAccess): LanguageMo
         baseURL: baseURL ?? GREENPT_BASE_URL,
         includeUsage: true,
         supportsStructuredOutputs: true,
+      }).languageModel(modelId);
+    }
+    // Workers AI carries the account in its path, so with no route and no base
+    // URL the endpoint is built from CLOUDFLARE_ACCOUNT_ID. Its gpt-oss models
+    // refuse two message shapes the adapter sends (cloudflare-request-body.ts).
+    case "cloudflare": {
+      const { baseURL, ...rest } = client("CLOUDFLARE_API_KEY", "CLOUDFLARE_BASE_URL");
+      return createOpenAICompatible({
+        name: "cloudflare",
+        ...rest,
+        baseURL: baseURL ?? cloudflareBaseUrl(required(env, "CLOUDFLARE_ACCOUNT_ID")),
+        includeUsage: true,
+        transformRequestBody: cloudflareRequestBody,
       }).languageModel(modelId);
     }
     default:

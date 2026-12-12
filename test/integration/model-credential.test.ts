@@ -97,6 +97,13 @@ const providers = [
     workerKey: (h: Headers) => h.get("authorization"),
     workerKeySent: "Bearer worker-key",
   },
+  {
+    model: "cloudflare:@cf/openai/gpt-oss-120b",
+    keyVar: "CLOUDFLARE_API_KEY",
+    baseVar: "CLOUDFLARE_BASE_URL",
+    workerKey: (h: Headers) => h.get("authorization"),
+    workerKeySent: "Bearer worker-key",
+  },
 ];
 
 for (const p of providers) {
@@ -238,6 +245,54 @@ test("a providers/set route carries its own headers and never the worker's key",
 
     expect(() => resolve("openai:gpt-5", { providers: { openai: null } })).toThrow(
       /"openai" is disabled/,
+    );
+  } finally {
+    await server.stop(true);
+  }
+});
+
+// Workers AI carries the account in its path: with no route and no base URL the
+// endpoint is built from CLOUDFLARE_ACCOUNT_ID, and an unset account is named.
+test("cloudflare: calls the account's endpoint, asks for usage, and sends gpt-oss's message shapes", async () => {
+  const seen: { path: string; body: Record<string, unknown> }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      seen.push({
+        path: new URL(req.url).pathname,
+        body: (await req.json()) as Record<string, unknown>,
+      });
+      return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  try {
+    const resolve = createModelResolver({ CLOUDFLARE_API_KEY: "cf-key" });
+    expect(() => resolve("cloudflare:@cf/openai/gpt-oss-120b")).toThrow(/CLOUDFLARE_ACCOUNT_ID/);
+
+    const { stream } = await createModelResolver({
+      CLOUDFLARE_API_KEY: "cf-key",
+      CLOUDFLARE_BASE_URL: `http://127.0.0.1:${server.port}/client/v4/accounts/acct/ai/v1`,
+    })("cloudflare:@cf/openai/gpt-oss-120b").doStream({
+      prompt: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "context" },
+            { type: "text", text: "question" },
+          ],
+        },
+      ],
+    });
+    for await (const _ of stream) {
+      // drain
+    }
+    const [first] = seen;
+    if (!first) throw new Error("the endpoint received no request");
+    expect(first.path).toBe("/client/v4/accounts/acct/ai/v1/chat/completions");
+    expect(first.body.stream_options).toEqual({ include_usage: true });
+    expect((first.body.messages as Array<{ content: unknown }>)[0]?.content).toBe(
+      "context\n\nquestion",
     );
   } finally {
     await server.stop(true);
