@@ -55,6 +55,23 @@ describe("credential redaction in a model-call error", () => {
     expect(out).not.toContain("query-secret-1");
     expect(out).toContain("format=json");
   });
+
+  test("cuts a percent-encoded MCP query value in both forms", () => {
+    const credentials = credentialsOf(undefined, {}, [
+      {
+        type: "http",
+        name: "crm",
+        url: "https://mcp.example/mcp?key=secret%2Fvalue%2B123",
+        headers: [],
+      },
+    ]);
+    const failed = agentError(
+      new Error("HTTP 500 at https://mcp.example/mcp?key=secret%2Fvalue%2B123 (secret/value+123)"),
+      credentials,
+    );
+    expect(failed.message).not.toContain("secret%2Fvalue%2B123");
+    expect(failed.message).not.toContain("secret/value+123");
+  });
 });
 
 describe("a failure that is not a model call", () => {

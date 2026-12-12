@@ -111,11 +111,21 @@ function httpHeadersOf(server: acp.McpServer): string[] {
   return "type" in server && server.type === "http" ? server.headers.map((h) => h.value) : [];
 }
 
-/** An HTTP MCP server's query values of a credential's length: `?format=json` is a setting. */
+/**
+ * An HTTP MCP server's query values of a credential's length, decoded and as
+ * the URL encodes them, since an error can echo either: `?format=json` is a setting.
+ */
 function queryValuesOf(server: acp.McpServer): string[] {
   if (!("type" in server) || server.type !== "http") return [];
-  const params = URL.parse(server.url)?.searchParams;
-  return [...(params?.values() ?? [])].filter((v) => v.length >= MIN_GUESSED_SECRET_CHARS);
+  const url = URL.parse(server.url);
+  if (!url) return [];
+  const encoded = url.search
+    .slice(1)
+    .split("&")
+    .map((pair) => pair.slice(pair.indexOf("=") + 1));
+  return [...url.searchParams.values(), ...encoded].filter(
+    (v) => v.length >= MIN_GUESSED_SECRET_CHARS,
+  );
 }
 
 /** The call's HTTP status: the AI SDK's `statusCode`, or a vendor SDK's `status`. */
