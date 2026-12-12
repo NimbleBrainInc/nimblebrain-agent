@@ -175,7 +175,11 @@ JSON-RPC internal error (`-32603`), message `Internal error: model call failed w
 - `"nimblebrain-agent/usage"`: the usage of the turn's model calls before the failed one, in the
   shape above.
 
-Any other failure is an internal error with no `data` of nimblebrain-agent's own.
+Any other failure of `session/prompt` or `session/new` (a model nimblebrain-agent has no provider for,
+an MCP server it cannot reach) is a JSON-RPC internal error whose message says why: `Internal error:
+<the error's message>`, at most 500 characters, with every credential the agent holds cut from it (a
+route's headers, an HTTP MCP server's headers and query values, the process's keys). A failed turn's
+`data` carries `"nimblebrain-agent/usage"` as above; a failed `session/new` has no `data`.
 
 ## Embedding
 

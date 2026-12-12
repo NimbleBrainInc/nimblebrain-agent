@@ -380,7 +380,7 @@ describe("a turn that fails on a model call", () => {
     });
   });
 
-  test("leaves a failure that is not a model call as it was", async () => {
+  test("says why a failure that is not a model call failed, with the turn's usage", async () => {
     const s = await session(failingSecondCall(() => new Error("something else broke")));
     const failed = (await s
       .prompt("Where is order 8812?")
@@ -388,8 +388,86 @@ describe("a turn that fails on a model call", () => {
     s.close();
 
     expect(failed.code).toBe(-32603);
-    expect(failed.message).toBe("Internal error");
-    expect((failed.data as Record<string, unknown> | undefined)?.[MODEL_ERROR_KEY]).toBeUndefined();
+    expect(failed.message).toBe("Internal error: something else broke");
+    const data = failed.data as Record<string, unknown>;
+    expect(data[MODEL_ERROR_KEY]).toBeUndefined();
+    expect(data.details).toBeUndefined();
+    expect((data[USAGE_META_KEY] as TurnUsage).calls).toHaveLength(1);
+  });
+
+  test("says why the turn's model could not be resolved, and ends the turn", async () => {
+    let started = 0;
+    let ended = 0;
+    const warned = spyOn(log, "warn").mockImplementation(() => {});
+    const connection = acp.client({ name: "test" }).connect(
+      createAgent({
+        resolveModel: () => {
+          throw new Error('nimblebrain-agent has no provider "nowhere"');
+        },
+        defaults: DEFAULTS,
+        lifecycle: { admit: () => true, turnStarted: () => started++, turnEnded: () => ended++ },
+      }),
+    );
+    await connection.agent.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION,
+    });
+    const { sessionId } = await connection.agent.request(acp.methods.agent.session.new, {
+      cwd: "/",
+      mcpServers: [],
+    });
+    const prompt = () =>
+      connection.agent
+        .request(acp.methods.agent.session.prompt, {
+          sessionId,
+          prompt: [{ type: "text", text: "hi" }],
+        })
+        .then(
+          (): acp.RequestError => {
+            throw new Error("expected the turn to fail");
+          },
+          (err: unknown) => err as acp.RequestError,
+        );
+    const failed = await prompt();
+    // The failed turn let go of the session: the next prompt fails the same way, not on a stale turn.
+    const again = await prompt();
+    connection.close();
+    const logged = warned.mock.calls;
+    warned.mockRestore();
+
+    expect(failed).toBeInstanceOf(acp.RequestError);
+    expect(failed.message).toBe('Internal error: nimblebrain-agent has no provider "nowhere"');
+    expect(again.message).toBe(failed.message);
+    expect([started, ended]).toEqual([2, 2]);
+    expect(logged).toContainEqual([
+      "[acp] turn failed",
+      expect.objectContaining({ reason: failed.message }),
+    ]);
+  });
+
+  test("never carries a credential in a failure that is not a model call", async () => {
+    const s = await session(
+      () => {
+        throw new Error("could not reach the gateway with Bearer turn-jwt-secret-value");
+      },
+      undefined,
+      undefined,
+      undefined,
+      {
+        routes: [
+          {
+            providerId: "anthropic",
+            apiType: "anthropic",
+            baseUrl: "https://gateway.example/v1",
+            headers: { Authorization: "Bearer turn-jwt-secret-value" },
+          },
+        ],
+      },
+    );
+    const failed = (await s.prompt("hi").catch((err: unknown) => err)) as acp.RequestError;
+    s.close();
+
+    expect(JSON.stringify(failed.toErrorResponse())).not.toContain("turn-jwt-secret-value");
+    expect(failed.message).toBe("Internal error: could not reach the gateway with [redacted]");
   });
 });
 
@@ -688,6 +766,38 @@ describe("the agent with tools on the ACP connection", () => {
       }),
     ).rejects.toThrow(/only http and acp are supported/);
     connection.close();
+  });
+
+  test("says why an MCP server it could not reach failed the session, without its credentials", async () => {
+    const { model } = recording([{ text: "ok" }]);
+    const connection = acp
+      .client({ name: "test" })
+      .connect(createAgent({ resolveModel: () => model, defaults: DEFAULTS }));
+    await connection.agent.request(acp.methods.agent.initialize, {
+      protocolVersion: acp.PROTOCOL_VERSION,
+    });
+    // Port 1 refuses, so connecting to the server throws before the session opens.
+    const failed = (await connection.agent
+      .request(acp.methods.agent.session.new, {
+        cwd: "/",
+        mcpServers: [
+          {
+            type: "http",
+            name: "down",
+            url: "http://127.0.0.1:1/mcp?key=mcp-query-secret-value",
+            headers: [{ name: "Authorization", value: "Bearer mcp-header-secret-value" }],
+          },
+        ],
+      })
+      .catch((err: unknown) => err)) as acp.RequestError;
+    connection.close();
+
+    expect(failed).toBeInstanceOf(acp.RequestError);
+    expect(failed.code).toBe(-32603);
+    expect(failed.message).toMatch(/^Internal error: \S/);
+    const wire = JSON.stringify(failed.toErrorResponse());
+    expect(wire).not.toContain("mcp-query-secret-value");
+    expect(wire).not.toContain("mcp-header-secret-value");
   });
 });
 
