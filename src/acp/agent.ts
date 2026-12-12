@@ -40,7 +40,7 @@ import {
   type McpToolRouter,
   type ReachableMcpServer,
 } from "./mcp-tool-router.ts";
-import { credentialsOf, modelCallError } from "./model-error.ts";
+import { agentError, credentialsOf } from "./model-error.ts";
 import {
   disableProvider,
   listProviders,
@@ -72,6 +72,8 @@ interface AgentSession {
   history: LanguageModelV4Message[];
   /** The session's own model access; absent, the worker's key and endpoint. */
   access?: ModelAccess;
+  /** The MCP servers the client named, whose headers are credentials a failure's text must not carry. */
+  mcpServers: readonly acp.McpServer[];
   turn?: AbortController;
 }
 
@@ -136,7 +138,11 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
       if (system !== undefined) settings.system = system;
       const router = await connectMcpToolRouter(
         ctx.params.mcpServers.map((server) => reachable(server, ctx.client)),
-      );
+      ).catch((err: unknown) => {
+        const failed = agentError(err, credentialsOf(access, env, ctx.params.mcpServers));
+        log.warn("[acp] session not opened", { ...failureOf(err), reason: failed.message });
+        throw failed;
+      });
       const sessionId = crypto.randomUUID();
       const prior = history ? decodeMessages(history) : [];
       logSessionOpened(sessionId, settings, {
@@ -149,6 +155,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         router,
         history: prior,
         ...(access ? { access } : {}),
+        mcpServers: ctx.params.mcpServers,
       });
       return { sessionId };
     })
@@ -172,27 +179,6 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         },
       };
       const { settings } = session;
-      const tools = await session.router.availableTools();
-      const resolve = (model: string) => opts.resolveModel(model, session.access);
-      const languageModel = resolve(settings.model);
-      const config: EngineConfig = {
-        ...engineConfigOf(settings, turn.signal),
-        hooks: contextHooks({
-          model: settings.model,
-          system: settings.system,
-          tools,
-          maxInputTokens: settings.maxInputTokens,
-          maxOutputTokens: settings.maxOutputTokens,
-          summarizer: summarizerOf(settings, languageModel, resolve, (model, usage) =>
-            calls.push({ model, purpose: "summary", usage }),
-          ),
-        }),
-      };
-      const engine = new AgentEngine(
-        languageModel,
-        afterUpdates(session.router, updates.drained),
-        sink,
-      );
       const started = performance.now();
       const turnFields = () => ({
         session_id: ctx.params.sessionId,
@@ -201,6 +187,28 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
       });
       opts.lifecycle?.turnStarted();
       try {
+        // The turn's setup fails as the turn does: resolving its model can throw.
+        const tools = await session.router.availableTools();
+        const resolve = (model: string) => opts.resolveModel(model, session.access);
+        const languageModel = resolve(settings.model);
+        const config: EngineConfig = {
+          ...engineConfigOf(settings, turn.signal),
+          hooks: contextHooks({
+            model: settings.model,
+            system: settings.system,
+            tools,
+            maxInputTokens: settings.maxInputTokens,
+            maxOutputTokens: settings.maxOutputTokens,
+            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage) =>
+              calls.push({ model, purpose: "summary", usage }),
+            ),
+          }),
+        };
+        const engine = new AgentEngine(
+          languageModel,
+          afterUpdates(session.router, updates.drained),
+          sink,
+        );
         const result = await engine.run(config, settings.system, [...session.history], tools);
         await updates.drained();
         const usage = turnUsage(calls);
@@ -230,8 +238,14 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
             },
           };
         }
-        log.warn("[acp] turn failed", { ...turnFields(), ...failureOf(err) });
-        throw modelCallError(err, turnUsage(calls), credentialsOf(session.access, env)) ?? err;
+        const credentials = credentialsOf(session.access, env, session.mcpServers);
+        const failed = agentError(err, credentials, turnUsage(calls));
+        log.warn("[acp] turn failed", {
+          ...turnFields(),
+          ...failureOf(err),
+          reason: failed.message,
+        });
+        throw failed;
       } finally {
         if (session.turn === turn) session.turn = undefined;
         opts.lifecycle?.turnEnded();
@@ -283,8 +297,9 @@ function logSessionOpened(
 }
 
 /**
- * What a failed turn logs of its error: the error's class and, when it carries one, its HTTP
- * status. Never the message: a provider's error text can echo the request's credential.
+ * What a failure logs of its error beyond the reason it answers with: the error's class and,
+ * when it carries one, its HTTP status. Never the raw message: a provider's error text can echo
+ * the request's credential, which the reason has cut.
  */
 function failureOf(err: unknown): { error: string; status?: number } {
   const { status, statusCode } = (err ?? {}) as { status?: unknown; statusCode?: unknown };

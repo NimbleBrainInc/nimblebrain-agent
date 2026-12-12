@@ -1,19 +1,20 @@
 /**
- * A turn that failed on a model call, as the ACP error its client reads.
+ * A request that failed, as the ACP error its client reads.
  *
- * The error carries what the provider answered, so a client can tell a refusal
- * it understands (a spent budget, a provider's rate limit) from a crash: the
- * call's HTTP status and the provider's own words, and the turn's usage until
- * then, since the calls before the failed one were made and billed. A provider's
- * text can echo the request's credential, so every credential the agent holds
- * is cut from it before it leaves.
+ * A turn that failed on a model call carries what the provider answered, so a
+ * client can tell a refusal it understands (a spent budget, a provider's rate
+ * limit) from a crash: the call's HTTP status and the provider's own words, and
+ * the turn's usage until then, since the calls before the failed one were made
+ * and billed. Any other failure carries its own message, so the client can say
+ * why it failed. Either text can echo a credential, so every credential the
+ * agent holds is cut from it before it leaves.
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { ModelAccess } from "../model/resolve.ts";
 import { MODEL_ERROR_KEY, type TurnUsage, USAGE_META_KEY } from "./session-options.ts";
 
-/** The most of the provider's text the error carries. */
+/** The most of the provider's text, or of a failure's message, the error carries. */
 const MAX_REASON_CHARS = 500;
 
 /** Environment variables whose values are the agent's model keys: cut at any length. */
@@ -33,6 +34,29 @@ const MIN_GUESSED_SECRET_CHARS = 8;
 export interface ModelCallFailure {
   status: number;
   reason?: string;
+}
+
+/**
+ * The ACP error for a request that failed: an ACP error as it is, a model call's
+ * failure as {@link modelCallError} has it, and anything else as JSON-RPC's
+ * internal error whose message carries the error's own, with every credential
+ * cut. A turn passes its usage, which a turn's failure carries in `data` under
+ * {@link USAGE_META_KEY}. Never the SDK's own answer to a thrown error, which
+ * says only `Internal error` and sends the uncut message in `data`.
+ */
+export function agentError(
+  err: unknown,
+  credentials: readonly string[],
+  usage?: TurnUsage,
+): acp.RequestError {
+  if (err instanceof acp.RequestError) return err;
+  if (usage) {
+    const failed = modelCallError(err, usage, credentials);
+    if (failed) return failed;
+  }
+  const { message } = (err ?? {}) as { message?: unknown };
+  const reason = cut(typeof message === "string" ? message : String(err), credentials);
+  return acp.RequestError.internalError(usage ? { [USAGE_META_KEY]: usage } : undefined, reason);
 }
 
 /**
@@ -56,27 +80,42 @@ export function modelCallError(
 }
 
 /**
- * Every credential the agent holds for a session's model calls: the headers of
- * the client's provider routes (a bearer's token on its own too) and the
- * process's model keys, at any length, and the values of other variables named
- * like a credential.
+ * Every credential the agent holds for a session: the headers of the client's
+ * provider routes and of its HTTP MCP servers (a bearer's token on its own too)
+ * and the process's model keys, at any length, and the long values in an MCP
+ * server's query string and of other variables named like a credential.
  */
 export function credentialsOf(
   access: ModelAccess | undefined,
   env: Record<string, string | undefined>,
+  mcpServers: readonly acp.McpServer[] = [],
 ): string[] {
-  const values: string[] = [];
-  for (const route of Object.values(access?.providers ?? {})) {
-    for (const value of Object.values(route?.headers ?? {})) {
-      values.push(value, value.replace(/^Bearer\s+/i, ""));
-    }
-  }
+  const routeHeaders = Object.values(access?.providers ?? {}).flatMap((route) =>
+    Object.values(route?.headers ?? {}),
+  );
+  const values = [...routeHeaders, ...mcpServers.flatMap(httpHeadersOf)].flatMap((value) => [
+    value,
+    value.replace(/^Bearer\s+/i, ""),
+  ]);
+  values.push(...mcpServers.flatMap(queryValuesOf));
   for (const [name, value] of Object.entries(env)) {
     if (!value) continue;
     if (API_KEY_VAR.test(name)) values.push(value);
     else if (SECRET_VAR.test(name) && value.length >= MIN_GUESSED_SECRET_CHARS) values.push(value);
   }
   return [...new Set(values)].filter((v) => v.trim() !== "");
+}
+
+/** An HTTP MCP server's header values. */
+function httpHeadersOf(server: acp.McpServer): string[] {
+  return "type" in server && server.type === "http" ? server.headers.map((h) => h.value) : [];
+}
+
+/** An HTTP MCP server's query values of a credential's length: `?format=json` is a setting. */
+function queryValuesOf(server: acp.McpServer): string[] {
+  if (!("type" in server) || server.type !== "http") return [];
+  const params = URL.parse(server.url)?.searchParams;
+  return [...(params?.values() ?? [])].filter((v) => v.length >= MIN_GUESSED_SECRET_CHARS);
 }
 
 /** The call's HTTP status: the AI SDK's `statusCode`, or a vendor SDK's `status`. */
@@ -101,6 +140,11 @@ function reasonOf(err: unknown, credentials: readonly string[]): string | undefi
       : typeof message === "string"
         ? message
         : "";
+  return cut(raw, credentials);
+}
+
+/** The text with every credential cut and the length capped, or `undefined` when it is empty. */
+function cut(raw: string, credentials: readonly string[]): string | undefined {
   let text = raw.trim();
   // Longest first, so a token is never left half-cut by its own prefix.
   for (const secret of [...credentials].sort((a, b) => b.length - a.length)) {

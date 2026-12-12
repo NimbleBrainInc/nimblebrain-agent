@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { credentialsOf, modelCallError } from "../../src/acp/model-error.ts";
+import * as acp from "@agentclientprotocol/sdk/unstable";
+import { agentError, credentialsOf, modelCallError } from "../../src/acp/model-error.ts";
 import type { TurnUsage } from "../../src/acp/session-options.ts";
 
 const usage: TurnUsage = { calls: [], total: { inputTokens: 0, outputTokens: 0 } };
@@ -38,5 +39,36 @@ describe("credential redaction in a model-call error", () => {
     const credentials = credentialsOf(undefined, { TOKENIZERS_PARALLELISM: "false" });
     expect(credentials).toEqual([]);
     expect(serialized("stream: false", credentials)).toContain("stream: false");
+  });
+
+  test("cuts an HTTP MCP server's headers and its long query values", () => {
+    const credentials = credentialsOf(undefined, {}, [
+      {
+        type: "http",
+        name: "crm",
+        url: "https://mcp.example/mcp?format=json&key=query-secret-1",
+        headers: [{ name: "Authorization", value: "Bearer h1" }],
+      },
+    ]);
+    const out = serialized("refused h1 at ?format=json&key=query-secret-1", credentials);
+    expect(out).not.toContain("h1");
+    expect(out).not.toContain("query-secret-1");
+    expect(out).toContain("format=json");
+  });
+});
+
+describe("a failure that is not a model call", () => {
+  test("carries its own message with every credential cut, and no uncut details", () => {
+    const failed = agentError(
+      new Error("boom with sk-12"),
+      credentialsOf(undefined, { A_API_KEY: "sk-12" }),
+    );
+    expect(failed.message).toBe("Internal error: boom with [redacted]");
+    expect(failed.data).toBeUndefined();
+  });
+
+  test("passes an ACP error through as it is", () => {
+    const refused = acp.RequestError.invalidParams(undefined, "unknown session");
+    expect(agentError(refused, [])).toBe(refused);
   });
 });
