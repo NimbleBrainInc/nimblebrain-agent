@@ -113,6 +113,7 @@ describe("providers", () => {
       "xai",
       "nebius",
       "greenpt",
+      "cloudflare",
     ]);
     expect(byId.anthropic).toEqual({
       providerId: "anthropic",
