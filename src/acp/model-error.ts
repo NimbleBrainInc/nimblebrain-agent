@@ -11,6 +11,7 @@
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import type { ModelCallFailure } from "../contract/schema.ts";
 import type { ModelAccess } from "../model/resolve.ts";
 import { MODEL_ERROR_KEY, type TurnUsage, USAGE_META_KEY } from "./session-options.ts";
 
@@ -31,10 +32,7 @@ const SECRET_VAR = /KEY|TOKEN|SECRET|PASSWORD/i;
 const MIN_GUESSED_SECRET_CHARS = 8;
 
 /** What a failed model call reported: its HTTP status and the provider's reason. */
-export interface ModelCallFailure {
-  status: number;
-  reason?: string;
-}
+export type { ModelCallFailure };
 
 /**
  * The ACP error for a request that failed: an ACP error as it is, a model call's

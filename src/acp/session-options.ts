@@ -22,57 +22,25 @@
  * {@link STOP_REASON_META_KEY}, finer than ACP's, and the turn's usage under
  * {@link USAGE_META_KEY}: every model call it made, in order, and their total.
  * ACP's own `usage` field holds the same total in ACP's coarser shape.
+ *
+ * Each of these is defined once, in `src/contract/schema.ts`, which is also the
+ * published contract (`contract/v1/contract.json`).
  */
 
 import type { ContentBlock } from "@agentclientprotocol/sdk/unstable";
 import type { LanguageModelV4Message } from "@ai-sdk/provider";
 import type { ResolvedThinking, StopReason } from "../engine/types.ts";
-import type { TokenUsage } from "../usage/types.ts";
 
-/** On `session/new`: the client's options for the session. */
-export const SESSION_META_KEY = "nimblebrain-agent/session";
-
-/**
- * On the `agent_thought_chunk` that closes a reasoning block: the block's
- * provider metadata (Anthropic's signature or redacted data, OpenAI's
- * encrypted content), exactly as the provider sent it. The closing chunk has
- * empty text, comes after the block's last delta, and is sent only when the
- * block has metadata. A client that keeps the conversation records it on the
- * reasoning so a later prompt can replay the block as the model wrote it. It
- * grants nothing, and a client may ignore it.
- */
-export const PROVIDER_METADATA_META_KEY = "ai.nimblebrain/provider-metadata";
-
-/** On a `session/prompt` response: the engine's own stop reason. */
-export const STOP_REASON_META_KEY = "nimblebrain-agent/stopReason";
-
-/**
- * On a `session/prompt` response: the turn's usage, per model call and in total.
- * A cancelled turn's response holds the calls that finished before the cancel.
- * On a turn that failed on a model call, the same key in the error's `data`
- * holds the usage of the calls made before it.
- */
-export const USAGE_META_KEY = "nimblebrain-agent/usage";
-
-/**
- * In the `data` of a `session/prompt` error, when the turn failed on a model
- * call: the call's HTTP status and the provider's reason (`ModelCallFailure`).
- */
-export const MODEL_ERROR_KEY = "nimblebrain-agent/modelError";
-
-/** One model call of a turn: a loop iteration, or a summary written by a mid-turn fold. */
-export interface ModelCallUsage {
-  model: string;
-  purpose: "turn" | "summary";
-  usage: TokenUsage;
-}
-
-export interface TurnUsage {
-  /** Every model call of the turn, in the order they finished. */
-  calls: ModelCallUsage[];
-  /** The sum of `calls`. */
-  total: TokenUsage;
-}
+export {
+  MODEL_ERROR_KEY,
+  type ModelCallUsage,
+  PROVIDER_METADATA_META_KEY,
+  SESSION_META_KEY,
+  type SessionOptions,
+  STOP_REASON_META_KEY,
+  type TurnUsage,
+  USAGE_META_KEY,
+} from "../contract/schema.ts";
 
 /**
  * The mid-turn fold. `false` turns it off, so a turn that outgrows its budget
@@ -91,12 +59,6 @@ export interface SessionSettings {
   thinking?: ResolvedThinking;
   compaction?: CompactionSettings;
 }
-
-/** The options a client may send. Every field is optional. */
-export type SessionOptions = Partial<Omit<SessionSettings, "system">> & {
-  /** Prior history, oldest first, encoded with {@link encodeMessages}. */
-  history?: string;
-};
 
 /**
  * Options ACP's own fields replaced, each with the field to use. A session that
