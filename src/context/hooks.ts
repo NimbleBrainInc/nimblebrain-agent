@@ -28,8 +28,8 @@ export interface TurnContext {
   summarizer?: {
     model: string;
     languageModel: LanguageModelV4;
-    /** Told the usage of each summary it writes. */
-    onUsage(usage: TokenUsage): void;
+    /** Told the usage and wall time in milliseconds of each summary it writes. */
+    onUsage(usage: TokenUsage, llmMs: number): void;
   };
 }
 
@@ -62,7 +62,7 @@ export function contextHooks(turn: TurnContext): EngineHooks {
             summarize: (folded, signal) =>
               summarizeMessages(summarizer.languageModel, folded, {
                 summarizerContextTokens: getModelByString(summarizer.model)?.limits.context,
-                onUsage: (usage) => summarizer.onUsage(usage),
+                onUsage: (usage, llmMs) => summarizer.onUsage(usage, llmMs),
                 ...(signal ? { signal } : {}),
               }),
           }),

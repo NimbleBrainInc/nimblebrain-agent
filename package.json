@@ -12,6 +12,8 @@
     "check": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test": "bun test --no-env-file",
     "lint": "biome lint src test",
+    "emit:contract": "bun run scripts/emit-contract.ts",
+    "check:contract": "bun run scripts/emit-contract.ts --check",
     "format": "biome format --write src test"
   },
   "dependencies": {

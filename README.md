@@ -159,7 +159,8 @@ A `session/prompt` response carries in `_meta`:
 - `"nimblebrain-agent/stopReason"`: nimblebrain-agent's own stop reason (for example
   `max_input_tokens`), finer than ACP's `stopReason`.
 - `"nimblebrain-agent/usage"`: every model call of the turn in the order it finished, each as
-  `{ model, purpose: "turn" | "summary", usage }`, and their `total`. `usage` is a
+  `{ model, purpose: "turn" | "summary", usage, llmMs }`, and their `total`. `llmMs` is the
+  call's wall time in milliseconds, its retries included. `usage` is a
   `TokenUsage` (`src/usage/types.ts`), which keeps what ACP's `usage` drops: the 1-hour share of cache writes, and the
   per-call split that tiered prices are computed from. A cancelled turn reports the calls that
   finished before the cancel; a call the cancel cut off reported no usage and is not listed.
@@ -180,6 +181,20 @@ an MCP server it cannot reach) is a JSON-RPC internal error whose message says w
 <the error's message>`, at most 500 characters, with every credential the agent holds cut from it (a
 route's headers, an HTTP MCP server's headers and query values, the process's keys). A failed turn's
 `data` carries `"nimblebrain-agent/usage"` as above; a failed `session/new` has no `data`.
+
+## The contract
+
+Everything above that is not ACP (the session options, the turn report, the model error, the
+`_meta` keys on tool calls, on a closing reasoning chunk and on the tool results a host answers) is
+one JSON Schema document: [`contract/v1/contract.json`](contract/v1/contract.json). Its `locations`
+say where each definition travels and who sends it. A host validates what it reads against it and
+what it sends; the agent checks the session options it is sent and refuses one that does not match,
+naming where. A session option the document does not name is ignored, so a newer host can send one.
+
+The agent announces the contract's version on `initialize`, as
+`_meta["nimblebrain-agent/contract"]` (`"1.0"`). A minor version only adds: a new optional field, a
+new location. A major version removes or repurposes a field, so a host built for another major
+should refuse the agent before it opens a session.
 
 ## Embedding
 
