@@ -174,7 +174,12 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
           updates.forward(event);
           recordHistory(session.history, event);
           if (event.type === "llm.done") {
-            calls.push({ model: event.data.model, purpose: "turn", usage: event.data.usage });
+            calls.push({
+              model: event.data.model,
+              purpose: "turn",
+              usage: event.data.usage,
+              llmMs: event.data.llmMs,
+            });
           }
         },
       };
@@ -199,8 +204,8 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
             tools,
             maxInputTokens: settings.maxInputTokens,
             maxOutputTokens: settings.maxOutputTokens,
-            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage) =>
-              calls.push({ model, purpose: "summary", usage }),
+            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage, llmMs) =>
+              calls.push({ model, purpose: "summary", usage, llmMs }),
             ),
           }),
         };
@@ -386,14 +391,14 @@ function summarizerOf(
   settings: SessionSettings,
   languageModel: LanguageModelV4,
   resolveModel: (model: string) => LanguageModelV4,
-  onUsage: (model: string, usage: TokenUsage) => void,
+  onUsage: (model: string, usage: TokenUsage, llmMs: number) => void,
 ): TurnContext["summarizer"] {
   if (settings.compaction === false) return undefined;
   const model = settings.compaction?.model ?? settings.model;
   return {
     model,
     languageModel: model === settings.model ? languageModel : resolveModel(model),
-    onUsage: (usage) => onUsage(model, usage),
+    onUsage: (usage, llmMs) => onUsage(model, usage, llmMs),
   };
 }
 

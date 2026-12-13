@@ -65,6 +65,8 @@ export interface ModelCallUsage {
   model: string;
   purpose: "turn" | "summary";
   usage: TokenUsage;
+  /** The call's wall time in milliseconds, its retries included. */
+  llmMs: number;
 }
 
 export interface TurnUsage {
