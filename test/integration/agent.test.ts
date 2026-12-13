@@ -263,6 +263,7 @@ describe("the agent's usage report", () => {
       {
         model: DEFAULTS.model,
         purpose: "turn",
+        llmMs: expect.any(Number),
         usage: {
           inputTokens: 1_000,
           outputTokens: 50,
@@ -275,6 +276,7 @@ describe("the agent's usage report", () => {
       {
         model: DEFAULTS.model,
         purpose: "turn",
+        llmMs: expect.any(Number),
         usage: {
           inputTokens: 1_020,
           outputTokens: 30,
@@ -522,6 +524,7 @@ describe("the agent's mid-turn fold", () => {
       {
         model: "anthropic:claude-haiku-4-5",
         purpose: "summary",
+        llmMs: expect.any(Number),
         usage: {
           inputTokens: 9_000,
           outputTokens: 300,
