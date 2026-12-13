@@ -15,6 +15,8 @@
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import { Value } from "@sinclair/typebox/value";
+import { CONTRACT_META_KEY, CONTRACT_VERSION, SessionOptionsSchema } from "../contract/schema.ts";
 import type {
   LanguageModelV4,
   LanguageModelV4Message,
@@ -115,6 +117,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         providers: {},
       },
       agentInfo: { name: "nimblebrain-agent", version: AGENT_VERSION },
+      _meta: { [CONTRACT_META_KEY]: CONTRACT_VERSION },
     }))
     .onRequest(acp.methods.agent.providers.list, () => listProviders(routes, env))
     .onRequest(acp.methods.agent.providers.set, (ctx) => {
@@ -126,11 +129,10 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
       return {};
     })
     .onRequest(acp.methods.agent.session.new, async (ctx) => {
-      const sent = (ctx.params._meta?.[SESSION_META_KEY] ?? {}) as SessionOptions;
+      const sent = sessionOptionsOf(ctx.params._meta?.[SESSION_META_KEY]);
       if (opts.lifecycle && !opts.lifecycle.admit()) {
         throw acp.RequestError.internalError(undefined, "the agent is draining");
       }
-      refuseReplacedOptions(sent);
       const { history, ...overrides } = sent;
       const access = sessionAccess(routes);
       const settings: SessionSettings = { ...opts.defaults, ...overrides };
@@ -319,6 +321,28 @@ function failureOf(err: unknown): { error: string; status?: number } {
 function sessionAccess(routes: ProviderRoutes): ModelAccess | undefined {
   const providers = sessionRoutes(routes);
   return providers ? { providers } : undefined;
+}
+
+/**
+ * The session options a client sent, checked against the contract. An option
+ * ACP's own fields replaced is refused naming the field to use; any other
+ * option that does not match its schema is refused naming where. An option
+ * the contract does not name is ignored, so a newer host can send one.
+ */
+function sessionOptionsOf(raw: unknown): SessionOptions {
+  const sent = raw ?? {};
+  if (typeof sent !== "object" || Array.isArray(sent)) {
+    throw acp.RequestError.invalidParams(undefined, "the session options are not an object");
+  }
+  refuseReplacedOptions(sent as Record<string, unknown>);
+  if (!Value.Check(SessionOptionsSchema, sent)) {
+    const first = Value.Errors(SessionOptionsSchema, sent).First();
+    throw acp.RequestError.invalidParams(
+      undefined,
+      `the session option ${first?.path || "/"} is invalid: ${first?.message ?? "does not match the contract"}`,
+    );
+  }
+  return sent;
 }
 
 /** Refuse an option ACP's own fields replaced, naming the field to use. */

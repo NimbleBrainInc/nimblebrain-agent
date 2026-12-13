@@ -6,7 +6,13 @@ import type {
   LanguageModelV4StreamPart,
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
+import Ajv2020 from "ajv/dist/2020.js";
 import { createAgent } from "../../src/acp/agent.ts";
+import {
+  CONTRACT_META_KEY,
+  CONTRACT_VERSION,
+  contractDocument,
+} from "../../src/contract/schema.ts";
 import {
   encodeMessages,
   MODEL_ERROR_KEY,
@@ -801,6 +807,50 @@ describe("the agent with tools on the ACP connection", () => {
     const wire = JSON.stringify(failed.toErrorResponse());
     expect(wire).not.toContain("mcp-query-secret-value");
     expect(wire).not.toContain("mcp-header-secret-value");
+  });
+});
+
+describe("the contract", () => {
+  test("is announced on initialize, with its version", async () => {
+    const { model } = recording([{ text: "ok" }]);
+    const s = await session(model);
+    expect(s.init._meta?.[CONTRACT_META_KEY]).toBe(CONTRACT_VERSION);
+    s.close();
+  });
+
+  test("holds what a turn reports: the stop reason and every call's usage and wall time", async () => {
+    const { model } = recording([
+      { toolCalls: [{ toolCallId: "t1", toolName: "lookup_order", input: '{"orderId":"8812"}' }] },
+      { text: "Order 8812 shipped." },
+    ]);
+    const s = await session(model);
+    const response = await s.prompt("Where is order 8812?");
+    const ajv = new Ajv2020({ strict: false, allErrors: true });
+    ajv.addSchema(contractDocument());
+    const report = ajv.getSchema(`${contractDocument().$id}#/$defs/PromptResponseMeta`);
+    expect(report?.(response._meta)).toBe(true);
+    s.close();
+  });
+
+  test("refuses a session option that does not match it, naming where", async () => {
+    const { model } = recording([{ text: "ok" }]);
+    await expect(session(model, { [SESSION_META_KEY]: { maxIterations: 0 } })).rejects.toThrow(
+      /session option \/maxIterations is invalid/,
+    );
+    await expect(
+      session(model, { [SESSION_META_KEY]: { thinking: { mode: "deep" } } }),
+    ).rejects.toThrow(/session option \/thinking is invalid/);
+    await expect(session(model, { [SESSION_META_KEY]: "fast" })).rejects.toThrow(
+      /session options are not an object/,
+    );
+  });
+
+  test("ignores a session option it does not name, so a newer host can send one", async () => {
+    const { model } = recording([{ text: "ok" }]);
+    const s = await session(model, { [SESSION_META_KEY]: { someFutureOption: true } });
+    const response = await s.prompt("hi");
+    expect(response.stopReason).toBe("end_turn");
+    s.close();
   });
 });
 

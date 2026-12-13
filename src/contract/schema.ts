@@ -110,13 +110,13 @@ export const SessionOptionsSchema = Type.Object(
     maxOutputTokens: Type.Optional(Type.Integer({ minimum: 1 })),
     thinking: Type.Optional(ThinkingSchema),
     compaction: Type.Optional(
-      Type.Union([
-        Type.Literal(false),
-        Type.Object({ model: Type.Optional(Type.String({ minLength: 1 })) }),
-      ], {
-        description:
-          "The mid-turn fold: false turns it off; an object turns it on, written by `model` (the session's model when absent).",
-      }),
+      Type.Union(
+        [Type.Literal(false), Type.Object({ model: Type.Optional(Type.String({ minLength: 1 })) })],
+        {
+          description:
+            "The mid-turn fold: false turns it off; an object turns it on, written by `model` (the session's model when absent).",
+        },
+      ),
     ),
   },
   {
@@ -213,9 +213,13 @@ export const ToolCallMetaSchema = Type.Object(
 
 export const ThoughtCloseMetaSchema = Type.Object(
   {
-    [PROVIDER_METADATA_META_KEY]: Type.Record(Type.String(), Type.Record(Type.String(), Type.Unknown()), {
-      description: "The reasoning block's metadata keyed by provider, as the provider sent it.",
-    }),
+    [PROVIDER_METADATA_META_KEY]: Type.Record(
+      Type.String(),
+      Type.Record(Type.String(), Type.Unknown()),
+      {
+        description: "The reasoning block's metadata keyed by provider, as the provider sent it.",
+      },
+    ),
   },
   {
     $id: "ThoughtCloseMeta",
@@ -243,7 +247,9 @@ export const ToolResultMetaSchema = Type.Object(
       ),
     ),
     [NON_ADVANCING_META_KEY]: Type.Optional(
-      Type.Boolean({ description: "true: the call made no progress, so its repeat is not a loop." }),
+      Type.Boolean({
+        description: "true: the call made no progress, so its repeat is not a loop.",
+      }),
     ),
     [INFRA_ERROR_META_KEY]: Type.Optional(
       Type.Boolean({ description: "true: the call failed in transport, not in the tool." }),
@@ -302,34 +308,47 @@ const DEFS: TSchema[] = [
 ];
 
 /**
- * The contract as one JSON Schema document. References use bare `$id`s, so
- * each `$ref` points into `$defs`.
+ * The contract as one JSON Schema document. Each definition sits in `$defs`
+ * under its `$id`, and every use of one elsewhere (a `Type.Ref` or an
+ * embedded schema) becomes a `$ref` to it, so each shape is written once.
  */
 export function contractDocument(): Record<string, unknown> {
+  const names = new Set(DEFS.map((d) => d.$id as string));
+  // The definition a node stands for: an embedded schema by its `$id`, a `Type.Ref` by its target.
+  const definitionOf = (obj: Record<string, unknown>, top: boolean): string | undefined => {
+    const name = !top && typeof obj.$id === "string" ? obj.$id : obj.$ref;
+    return typeof name === "string" && names.has(name) ? name : undefined;
+  };
+  const walk = (node: unknown, top: boolean): unknown => {
+    if (Array.isArray(node)) return node.map((n) => walk(n, false));
+    if (!node || typeof node !== "object") return node;
+    const obj = node as Record<string, unknown>;
+    const name = definitionOf(obj, top);
+    if (name) return { $ref: `#/$defs/${name}` };
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) if (!(top && k === "$id")) out[k] = walk(v, false);
+    return out;
+  };
   const defs: Record<string, unknown> = {};
   for (const schema of DEFS) {
-    const { $id, ...rest } = JSON.parse(JSON.stringify(schema)) as { $id: string };
-    defs[$id] = rest;
+    defs[schema.$id as string] = walk(JSON.parse(JSON.stringify(schema)), true);
   }
-  const json = JSON.stringify({
+  return {
     $schema: "https://json-schema.org/draft/2020-12/schema",
     $id: `urn:nimblebrain-agent:contract:v${CONTRACT_VERSION.split(".")[0]}`,
     title: "nimblebrain-agent contract",
-    description:
-      "What nimblebrain-agent takes and reports beyond ACP. Announced on `initialize` under `_meta[\"nimblebrain-agent/contract\"]`.",
+    description: `What nimblebrain-agent takes and reports beyond ACP. Announced on \`initialize\` under \`_meta["${CONTRACT_META_KEY}"]\`.`,
     version: CONTRACT_VERSION,
     locations: LOCATIONS,
     $defs: defs,
-  });
-  return JSON.parse(json.replace(/"\$ref":"([A-Za-z]+)"/g, '"$ref":"#/$defs/$1"'));
+  };
 }
 
 // --- the agent's own types are the contract's ---------------------------------
 
 /** `true` only when A and B are the same type. */
-type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2
-  ? true
-  : false;
+type Equals<A, B> =
+  (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 type Assert<T extends true> = T;
 
 export type SessionOptions = Static<typeof SessionOptionsSchema>;
@@ -351,10 +370,5 @@ export type ContractTypesMatch = [
   Assert<Equals<Static<typeof TokenUsageSchema>, TokenUsage>>,
   Assert<Equals<Static<typeof ThinkingSchema>, ResolvedThinking>>,
   Assert<Equals<Static<typeof StopReasonSchema>, StopReason>>,
-  Assert<
-    Equals<
-      Omit<Static<typeof ModelCallUsageSchema>, "usage">,
-      Omit<ModelCallUsage, "usage">
-    >
-  >,
+  Assert<Equals<Omit<Static<typeof ModelCallUsageSchema>, "usage">, Omit<ModelCallUsage, "usage">>>,
 ];

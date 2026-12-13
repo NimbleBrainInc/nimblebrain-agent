@@ -20,6 +20,7 @@ together.
 ## Layout
 
 - `src/acp/`: the agent, its session options, the MCP tool router and its MCP-over-ACP transport.
+- `src/contract/`: the contract beyond ACP (`schema.ts`), which `contract/v1/contract.json` is written from.
 - `src/serve/`: the network worker (`serve`): ACP over Streamable HTTP, the connection check, drain.
 - `src/engine/`: the loop. `src/engine/schemas/events.ts` holds the engine's event payloads, one
   schema per event type.
@@ -42,7 +43,11 @@ together.
 - **A credential is never logged or stored.** A provider route's headers (`providers/set`) and the
   bearer on a worker's requests live in memory for as long as they are used; a refusal logs its reason, never
   the credential.
-- **Session options are a documented contract** (`README.md`, `src/acp/session-options.ts`). A
-  change is a change for every client: add fields, never repurpose one.
+- **The contract is generated from one definition.** What the agent takes and reports beyond ACP is
+  defined in `src/contract/schema.ts` (TypeBox), and `contract/v1/contract.json` is written from it
+  by `bun run emit:contract`; `test/unit/contract.test.ts` fails when the committed document is
+  stale, and the build fails when a schema and the type the agent uses drift apart. A change is a
+  change for every host: add fields and bump `CONTRACT_VERSION`'s minor, never repurpose one; a
+  removal or a changed meaning is a new major.
 - **No tools of nimblebrain-agent's own.** Tools come from the client's MCP servers, so a host decides what an
   agent may reach.
