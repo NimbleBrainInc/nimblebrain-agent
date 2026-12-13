@@ -15,6 +15,7 @@
  */
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
+import packageJson from "../../package.json" with { type: "json" };
 import { Value } from "@sinclair/typebox/value";
 import { CONTRACT_META_KEY, CONTRACT_VERSION, SessionOptionsSchema } from "../contract/schema.ts";
 import type {
@@ -65,7 +66,8 @@ import {
   USAGE_META_KEY,
 } from "./session-options.ts";
 
-export const AGENT_VERSION = "0.5.0";
+/** The version the agent reports: its `package.json`'s, which a release tag must name. */
+export const AGENT_VERSION: string = packageJson.version;
 
 interface AgentSession {
   settings: SessionSettings;
