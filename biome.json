@@ -6,6 +6,7 @@
       "test/**",
       "scripts/**",
       "!src/model/catalog-*.json",
+      "!test/fixtures/**",
       "!src/engine/schemas/events.ts"
     ]
   },
@@ -46,6 +47,7 @@
     {
       "includes": [
         "src/observability/log.ts",
+        "src/model/sync-*.ts",
         "test/**",
         "scripts/**"
       ],

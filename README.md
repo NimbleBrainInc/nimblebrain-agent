@@ -196,6 +196,19 @@ The agent announces the contract's version on `initialize`, as
 new location. A major version removes or repurposes a field, so a host built for another major
 should refuse the agent before it opens a session.
 
+## The catalog
+
+The agent's model catalog is published as data: [`catalog/v1/catalog.json`](catalog/v1/catalog.json).
+For each provider's models it records the context and output limits, the cost (with any
+prompt-length rate cards), capabilities, modalities, deprecation, and `reasoning`: how the model
+accepts a reasoning instruction (an effort tier, a thinking level, a token budget, adaptive only,
+fixed, or unmeasured). The engine reads it for how a model behaves. A host reads its own copy to
+price usage, size runs and list models, and filters it to the models an installation offers.
+
+The document is generated from its sources (`bun run emit:catalog`) and names its `version`
+(`"1.0"`). A minor version only adds: a field, a `control`, a provider. A major version removes or
+repurposes one. Models come and go with every sync without moving the version.
+
 ## Embedding
 
 `createAgent({ resolveModel, defaults })` (`src/acp/agent.ts`) returns an ACP agent app to
@@ -207,6 +220,7 @@ connect to any stream, or directly to an ACP client in the same process.
 bun run check        # typecheck src and tests
 bun run test         # unit and integration tests (no network, no key)
 bun run lint
+bun run check:catalog  # the committed catalog document is current
 ```
 
 Changing it: `AGENTS.md`.

@@ -24,7 +24,9 @@ together.
 - `src/serve/`: the network worker (`serve`): ACP over Streamable HTTP, the connection check, drain.
 - `src/engine/`: the loop. `src/engine/schemas/events.ts` holds the engine's event payloads, one
   schema per event type.
-- `src/model/`: the model layer; `resolve.ts` turns a `provider:model` string into a language model.
+- `src/model/`: the model layer; `resolve.ts` turns a `provider:model` string into a language model,
+  and `catalog.ts` reads the model catalog, `catalog/v1/catalog.json`, which `catalog-build.ts`
+  builds from its sources.
 - `src/context/hooks.ts`, `src/conversation/`, `src/runtime/`: context management wired into the
   loop (windowing, compaction, and the budget helpers).
 - `src/cli.ts`: the entry point: `acp` on stdio, `serve` over HTTP.
@@ -49,5 +51,25 @@ together.
   stale, and the build fails when a schema and the type the agent uses drift apart. A change is a
   change for every host: add fields and bump `CONTRACT_VERSION`'s minor, never repurpose one; a
   removal or a changed meaning is a new major.
+- **The model catalog is generated from its sources, and every fact about a model is data.**
+  `catalog/v1/catalog.json` is built by `bun run emit:catalog` from three sources in `src/model/`:
+  `catalog-data.json` (models.dev, `bun run sync-models`), `catalog-nebius.json` (the Nebius
+  account's listing, `NEBIUS_API_KEY=… bun run sync-nebius`) and `catalog-reasoning.json`
+  (hand-maintained from probes and the providers' docs: how each model accepts a reasoning
+  instruction). Never edit the document or a synced source by hand; `test/unit/catalog.test.ts`
+  fails when the committed document is stale. A per-model fact (which efforts or levels a model
+  takes, whether it is adaptive-only) goes in `catalog-reasoning.json`, never in a TypeScript table;
+  how a requested effort becomes provider options stays in the engine. The sync excludes only a
+  model that cannot work (the provider refuses it, or it is not a chat model); which working models
+  an installation offers is the host's choice, made in the host.
+  - **Adding a model:** run the sync, then `bun run emit:catalog`. The build refuses an Anthropic,
+    OpenAI, xAI or GreenPT model that reasons and has no `reasoning` entry: measure what it accepts
+    and add the entry (or `{"control": "unmeasured", "reason": "…"}` when it cannot be measured).
+    A Google entry exists only where Google publishes the model's support.
+  - **Changing a reasoning fact** changes what the engine sends, so change the rows of
+    `test/fixtures/catalog-reasoning-lookups.json` it moves in the same change.
+  - **Versions:** `CATALOG_VERSION` (`src/model/catalog-build.ts`) moves like the contract's: add a
+    field or a `control` and bump the minor; remove or repurpose one and it is a new major. Models
+    added or removed by a sync move neither.
 - **No tools of nimblebrain-agent's own.** Tools come from the client's MCP servers, so a host decides what an
   agent may reach.

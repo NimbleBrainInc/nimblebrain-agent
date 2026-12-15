@@ -1,0 +1,203 @@
+{
+  "anthropic": {
+    "about": "Two dialects, split per model. Adaptive-only models reject thinking.type=enabled (\"thinking.type.enabled is not supported for this model. Use thinking.type.adaptive and output_config.effort\") and take thinking.type=adaptive plus output_config.effort; the rest take thinking.type=enabled with a token budget. models.dev does not track the split. Matched by exact id: a dated variant of an adaptive-only model needs its own entry, or it falls to the default and 400s.",
+    "default": { "control": "budget" },
+    "models": {
+      "claude-haiku-4-5": { "control": "budget" },
+      "claude-haiku-4-5-20251001": { "control": "budget" },
+      "claude-haiku-5-5": { "control": "adaptive" },
+      "claude-opus-4-5": { "control": "budget" },
+      "claude-opus-4-5-20251101": { "control": "budget" },
+      "claude-opus-4-6": { "control": "budget" },
+      "claude-opus-4-7": { "control": "adaptive" },
+      "claude-opus-4-8": { "control": "adaptive" },
+      "claude-opus-5": { "control": "adaptive" },
+      "claude-opus-5-5": { "control": "adaptive" },
+      "claude-sonnet-4-5": { "control": "budget" },
+      "claude-sonnet-4-5-20250929": { "control": "budget" },
+      "claude-sonnet-4-6": { "control": "budget" },
+      "claude-sonnet-5": { "control": "adaptive" },
+      "claude-sonnet-5-5": { "control": "adaptive" }
+    }
+  },
+  "google": {
+    "about": "Transcribed from Google's thinking guide and its Gemini 3 guide, which carry different tables: check both before concluding a model is undocumented. An entry exists only where Google publishes the model's support; a reasoning model without one gets no thinking options. The -latest aliases stay out (a level set pinned to a moving target expires on Google's schedule), and so do models with no published support (deep-research-*, gemini-robotics-*, the tts and live variants). Do not fill a row from a sibling's values: support is not uniform within a generation.",
+    "models": {
+      "gemini-4-carbon": {
+        "control": "level",
+        "levels": ["low", "medium", "high"],
+        "note": "Gemini 4 rejects minimal, so thinking cannot be turned off. Defaults to medium."
+      },
+      "gemini-4-neon": {
+        "control": "level",
+        "levels": ["low", "medium", "high"],
+        "note": "Defaults to high, and also takes xhigh, which the platform's ladder does not include."
+      },
+      "gemini-4-hydrogen": {
+        "control": "level",
+        "levels": ["low", "medium", "high"],
+        "note": "Defaults to high, and also takes xhigh, which the platform's ladder does not include."
+      },
+      "gemini-4-argon": {
+        "control": "level",
+        "levels": ["low", "medium", "high"],
+        "note": "Defaults to medium."
+      },
+      "gemini-3.8-flash": { "control": "level", "levels": ["low", "medium", "high"] },
+      "gemini-3.7-flash": {
+        "control": "level",
+        "levels": ["low", "medium", "high"],
+        "note": "No minimal, unlike gemini-3.6-flash before it."
+      },
+      "gemini-3.6-flash": { "control": "level", "levels": ["minimal", "low", "medium", "high"] },
+      "gemini-3.5-flash": { "control": "level", "levels": ["minimal", "low", "medium", "high"] },
+      "gemini-3.5-flash-lite": {
+        "control": "level",
+        "levels": ["minimal", "low", "medium", "high"]
+      },
+      "gemini-3-flash-preview": {
+        "control": "level",
+        "levels": ["minimal", "low", "medium", "high"]
+      },
+      "gemini-3.1-pro-preview": { "control": "level", "levels": ["low", "medium", "high"] },
+      "gemini-3.1-flash-lite": {
+        "control": "level",
+        "levels": ["minimal", "low", "medium", "high"]
+      },
+      "gemini-3.1-flash-lite-image": { "control": "level", "levels": ["minimal", "high"] },
+      "gemini-2.5-pro": {
+        "control": "budget",
+        "min": 128,
+        "max": 32768,
+        "canDisable": false,
+        "note": "Budget-shaped on purpose: Google's 2.5 reference says the series takes thinkingBudget and not thinkingLevel, and that is what the adapter and the live API accept, though the thinking page lists it in the levels table. Leave it until the two agree. Cannot disable thinking."
+      },
+      "gemini-2.5-flash": {
+        "control": "budget",
+        "min": 0,
+        "max": 24576,
+        "canDisable": true,
+        "note": "Budget-shaped on purpose; see gemini-2.5-pro."
+      },
+      "gemini-2.5-flash-lite": {
+        "control": "budget",
+        "min": 512,
+        "max": 24576,
+        "canDisable": true,
+        "note": "Budget-shaped on purpose; see gemini-2.5-pro."
+      }
+    }
+  },
+  "openai": {
+    "about": "Measured against POST /v1/responses, not taken from docs. The adapter forwards any tier and the API rejects one a model does not take. Restriction is a measured property of each model, not of its name: o3-pro is a -pro model and takes the full ladder. A reasoning model with no entry, or an unmeasured one, gets the default, the full ladder; gpt-5-pro is why that default needs every model measured: it rejects medium, the platform's default tier.",
+    "default": { "control": "effort", "efforts": ["low", "medium", "high"] },
+    "models": {
+      "gpt-5": { "control": "effort", "efforts": ["minimal", "low", "medium", "high"] },
+      "gpt-5-mini": { "control": "effort", "efforts": ["minimal", "low", "medium", "high"] },
+      "gpt-5-nano": { "control": "effort", "efforts": ["minimal", "low", "medium", "high"] },
+      "gpt-5-pro": { "control": "effort", "efforts": ["high"], "note": "Rejects medium and low." },
+      "gpt-5.1": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.2": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.2-pro": { "control": "effort", "efforts": ["medium", "high"] },
+      "gpt-5.3-codex": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.3-codex-spark": {
+        "control": "unmeasured",
+        "reason": "The API answers \"model does not exist\" at every tier for the platform's account, so its ladder cannot be measured. It gets the full ladder: a known gap, not a safe one."
+      },
+      "gpt-5.4": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.4-mini": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.4-nano": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.4-pro": { "control": "effort", "efforts": ["medium", "high"] },
+      "gpt-5.5": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.5-pro": { "control": "effort", "efforts": ["medium", "high"] },
+      "gpt-5.6": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.6-luna": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.6-sol": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-5.6-terra": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-6-astra": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-6-luna": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-6-sol": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-6.1-sol": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-6.1-terra": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "gpt-realtime-2.1": {
+        "control": "unmeasured",
+        "reason": "The API answers \"model does not exist\" at every tier for the platform's account, so its ladder cannot be measured. It gets the full ladder: a known gap, not a safe one."
+      },
+      "o1": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "o1-pro": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "o3": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "o3-mini": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "o3-pro": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "o4-mini": { "control": "effort", "efforts": ["low", "medium", "high"] }
+    }
+  },
+  "xai": {
+    "about": "Measured against POST /v1/chat/completions. No default: a model with no entry gets no reasoning options, because a permissive default would 400 every call to a model that takes no reasoning_effort at all. fixed is a measured fact, not a gap: the model reasons (capabilities.reasoning stays true, so its reasoning cost is reported) but every tier 400s with \"Model <id> does not support parameter reasoningEffort\".",
+    "models": {
+      "grok-4.3": {
+        "control": "effort",
+        "efforts": ["none", "low", "medium", "high"],
+        "note": "none suppresses: reasoning_tokens 0 against 150 at high."
+      },
+      "grok-4.5": {
+        "control": "effort",
+        "efforts": ["low", "medium", "high"],
+        "note": "Rejects none (\"This model does not support reasoning_effort value...\")."
+      },
+      "grok-4.6": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "grok-4.7": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "grok-4.20-0309-reasoning": {
+        "control": "fixed",
+        "note": "Returns 227 reasoning tokens with the parameter omitted; every tier 400s."
+      },
+      "grok-build-0.1": { "control": "fixed" }
+    }
+  },
+  "greenpt": {
+    "about": "Measured against POST /v1/chat/completions. GreenPT answers an unaccepted reasoning_effort with a 400 that names the values the model takes, so each entry is that list. No default: the ladders differ and no tier is accepted by every model.",
+    "models": {
+      "deepseek-v4-flash-0731": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"]
+      },
+      "deepseek-v4.1-flash": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"]
+      },
+      "gemma4": { "control": "effort", "efforts": ["none", "minimal", "low", "medium", "high"] },
+      "glm-5.2": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"],
+        "note": "none suppresses: no reasoning deltas."
+      },
+      "glm-5.3": { "control": "effort", "efforts": ["none", "minimal", "low", "medium", "high"] },
+      "glm-5.3-flash": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"]
+      },
+      "gpt-oss-120b": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "green-r": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "green-r-raw": { "control": "effort", "efforts": ["low", "medium", "high"] },
+      "kimi-k2.6": { "control": "effort", "efforts": ["none", "minimal", "low", "medium", "high"] },
+      "kimi-k2.7-code": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"]
+      },
+      "kimi-k3": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"],
+        "note": "none suppresses: no reasoning deltas."
+      },
+      "minimax-m2.5": { "control": "effort", "efforts": ["minimal", "low", "medium", "high"] },
+      "mistral-medium-3.5-128b": { "control": "effort", "efforts": ["none", "high"] },
+      "qwen3.5-397b-a17b": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"]
+      },
+      "qwen3.6-35b-a3b": {
+        "control": "effort",
+        "efforts": ["none", "minimal", "low", "medium", "high"]
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-# Only package.json, bun.lock, bunfig.toml and src/ go into the image (Dockerfile).
+# Only package.json, bun.lock, bunfig.toml, src/ and the catalog document go into the image (Dockerfile).
 .git
 .gitignore
 .github
