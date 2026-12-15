@@ -26,6 +26,8 @@ WORKDIR /app
 COPY --from=deps /app/node_modules node_modules
 COPY package.json ./
 COPY src/ src/
+# The model catalog the agent reads (src/model/catalog.ts).
+COPY catalog/v1/catalog.json catalog/v1/catalog.json
 
 # UID 1000 is the base image's `bun` user, and matches a Kubernetes securityContext.
 USER 1000

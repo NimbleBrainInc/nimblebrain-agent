@@ -557,8 +557,8 @@ function buildGoogleThinkingOptions(
       warnedUnmappedGoogle.add(model);
       log.warn(
         `[thinking] No published thinking support for "${model}", so no reasoning options are ` +
-          "sent and it runs at Google's default. Add a row to GOOGLE_THINKING in " +
-          "src/model/catalog.ts once its supported levels or budget range are documented. " +
+          "sent and it runs at Google's default. Add its entry to src/model/catalog-reasoning.json " +
+          "once its supported levels or budget range are documented. " +
           "Logged once per model.",
       );
     }
