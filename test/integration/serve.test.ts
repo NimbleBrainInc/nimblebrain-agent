@@ -309,7 +309,30 @@ describe("nimblebrain-agent serve with a session cap", () => {
     await held(url, 0);
   });
 
-  test("readiness is 503 at the cap and 200 again below it, with the sessions held and the cap", async () => {
+  test("a refused session/new gives its place back", async () => {
+    const { url, token } = await start(() => echo(), 1);
+    const a = await connect(url, token);
+    await expect(
+      a.agent.request(acp.methods.agent.session.new, {
+        cwd: "/",
+        mcpServers: [],
+        systemPrompt: {
+          mode: "override",
+          content: [{ type: "image", data: "", mimeType: "image/png" }],
+        },
+      }),
+    ).rejects.toThrow(/text content only/);
+    await held(url, 0);
+    // The connection may still open a session, and a new connection is admitted once it closes.
+    await a.open();
+    a.close();
+    await held(url, 0);
+    const b = await connect(url, token);
+    await b.open();
+    b.close();
+  });
+
+  test("readiness stays 200 at the cap, reporting the sessions held and the cap", async () => {
     const { url, token } = await start(() => echo(), 2);
     expect(await readiness(url)).toEqual({
       status: 200,
@@ -319,8 +342,10 @@ describe("nimblebrain-agent serve with a session cap", () => {
     const { sessionId } = await a.open();
     const b = await connect(url, token);
     await b.open();
+    // A worker leaving the Service would strand its connections' later requests, so the cap
+    // only refuses new connections; readiness reports it.
     expect(await readiness(url)).toEqual({
-      status: 503,
+      status: 200,
       body: { status: "at_capacity", sessions: 2, maxSessions: 2 },
     });
     // Liveness is the process, not its load.
@@ -328,7 +353,7 @@ describe("nimblebrain-agent serve with a session cap", () => {
 
     await a.end(sessionId);
     await held(url, 1);
-    expect((await readiness(url)).status).toBe(200);
+    expect((await readiness(url)).body.status).toBe("ready");
     a.close();
     b.close();
   });

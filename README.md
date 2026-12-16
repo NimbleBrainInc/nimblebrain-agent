@@ -65,9 +65,10 @@ NB_AGENT_HOST=0.0.0.0 NB_AGENT_AUTH_JWKS_URL=http://runtime:27247/.well-known/ru
   (which a load balancer may send to another worker). Requests on an open connection are never
   refused for capacity. A draining worker answers `503` `draining` instead, with no `Retry-After`.
   Without the variable there is no cap.
-- **Probes.** `GET /healthz` answers while the process runs. `GET /readyz` answers `200` while the
-  worker takes new sessions and `503` while it drains or is at its cap, so a Service stops sending
-  it new connections while its sessions run on. Its body reports the load, for autoscaling:
+- **Probes.** `GET /healthz` answers while the process runs. `GET /readyz` answers `503` while the
+  worker drains and `200` otherwise, at its cap too: a worker taken out of a Service strands its
+  open connections, whose later requests can reach another worker. The cap refuses only new
+  connections, as above. Its body reports the load, for autoscaling:
   `{"status":"ready"|"at_capacity"|"draining","sessions":3,"maxSessions":10}` (`maxSessions` is
   `null` with no cap; `sessions` counts a new connection's place until its session opens).
 - **Drain.** On SIGTERM or SIGINT it refuses new connections and sessions, waits for the turns in

@@ -6,7 +6,7 @@
  *   POST/GET/DELETE /acp   the ACP transport, behind the connection check
  *   GET /healthz           the process is up (a liveness probe)
  *   GET /readyz            the process takes new sessions (a readiness probe; 503 while
- *                          draining or at its session cap), with the sessions it holds
+ *                          draining), with the sessions it holds and its cap
  *
  * Each accepted connection gets an agent of its own, so a connection that
  * closes ends only its own sessions. Draining stops new connections and new
@@ -18,8 +18,9 @@
  * draining worker answers `draining`, with no `Retry-After`), and the response
  * closes its socket, so the client's retry opens a new one, which a Service
  * may send to another worker. Requests on an open connection are never
- * refused for capacity. `/readyz` answers 503 at the cap, so Kubernetes stops
- * sending new connections, and the 503 covers the probe's lag.
+ * refused for capacity. `/readyz` stays 200 at the cap and only reports it: a
+ * worker taken out of a Service would strand its open connections, whose
+ * later requests can reach another worker.
  *
  * Served by `node:http` through the SDK's Node adapter: a session's SSE stream
  * must deliver its first event at once, and `Bun.serve` with the Web-standard
@@ -189,7 +190,9 @@ export async function serveHttp(
     if (pathname === "/healthz") return respond(res, 200, "ok");
     if (pathname === "/readyz") {
       const ready = readiness();
-      res.writeHead(ready.status === "ready" ? 200 : 503, { "content-type": "application/json" });
+      res.writeHead(ready.status === "draining" ? 503 : 200, {
+        "content-type": "application/json",
+      });
       res.end(JSON.stringify(ready));
       return;
     }

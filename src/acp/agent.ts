@@ -168,41 +168,46 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         throw acp.RequestError.internalError(undefined, REFUSALS[opened]);
       }
       const place = opened;
-      const { history, ...overrides } = sent;
-      const access = sessionAccess(routes);
-      const settings: SessionSettings = { ...opts.defaults, ...overrides };
-      const system = systemOf(ctx.params.systemPrompt, opts.defaults.system);
-      if (system !== undefined) settings.system = system;
-      const router = await connectMcpToolRouter(
-        ctx.params.mcpServers.map((server) => reachable(server, ctx.client)),
-      ).catch((err: unknown) => {
+      // Until the session is registered, its place and router are this request's to give back.
+      let router: McpToolRouter | undefined;
+      try {
+        const { history, ...overrides } = sent;
+        const access = sessionAccess(routes);
+        const settings: SessionSettings = { ...opts.defaults, ...overrides };
+        const system = systemOf(ctx.params.systemPrompt, opts.defaults.system);
+        if (system !== undefined) settings.system = system;
+        router = await connectMcpToolRouter(
+          ctx.params.mcpServers.map((server) => reachable(server, ctx.client)),
+        ).catch((err: unknown) => {
+          const failed = agentError(err, credentialsOf(access, env, ctx.params.mcpServers));
+          log.warn("[acp] session not opened", { ...failureOf(err), reason: failed.message });
+          throw failed;
+        });
+        if (closed) {
+          // The connection closed while the session opened: nothing will close the session.
+          throw acp.RequestError.internalError(undefined, "the connection closed");
+        }
+        const sessionId = crypto.randomUUID();
+        const prior = history ? decodeMessages(history) : [];
+        logSessionOpened(sessionId, settings, {
+          mcpServers: ctx.params.mcpServers.length,
+          historyMessages: prior.length,
+          modelEndpoint: endpointOf(access, providerOf(settings.model)),
+        });
+        sessions.set(sessionId, {
+          settings,
+          router,
+          history: prior,
+          ...(access ? { access } : {}),
+          mcpServers: ctx.params.mcpServers,
+          ...(place ? { place } : {}),
+        });
+        return { sessionId };
+      } catch (err) {
         place?.release();
-        const failed = agentError(err, credentialsOf(access, env, ctx.params.mcpServers));
-        log.warn("[acp] session not opened", { ...failureOf(err), reason: failed.message });
-        throw failed;
-      });
-      if (closed) {
-        // The connection closed while the session opened: nothing will close the session.
-        place?.release();
-        await router.close();
-        throw acp.RequestError.internalError(undefined, "the connection closed");
+        await router?.close();
+        throw err;
       }
-      const sessionId = crypto.randomUUID();
-      const prior = history ? decodeMessages(history) : [];
-      logSessionOpened(sessionId, settings, {
-        mcpServers: ctx.params.mcpServers.length,
-        historyMessages: prior.length,
-        modelEndpoint: endpointOf(access, providerOf(settings.model)),
-      });
-      sessions.set(sessionId, {
-        settings,
-        router,
-        history: prior,
-        ...(access ? { access } : {}),
-        mcpServers: ctx.params.mcpServers,
-        ...(place ? { place } : {}),
-      });
-      return { sessionId };
     })
     .onRequest(acp.methods.agent.session.prompt, async (ctx) => {
       const session = sessions.get(ctx.params.sessionId);
