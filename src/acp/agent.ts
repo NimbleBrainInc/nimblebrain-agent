@@ -79,6 +79,8 @@ interface AgentSession {
   /** The MCP servers the client named, whose headers are credentials a failure's text must not carry. */
   mcpServers: readonly acp.McpServer[];
   turn?: AbortController;
+  /** The serving process's place for this session, given back when the session ends. */
+  place?: SessionPlace;
 }
 
 export interface AgentOptions {
@@ -87,25 +89,52 @@ export interface AgentOptions {
   defaults: SessionSettings;
   /**
    * The serving process's say in a session's life: whether a new session may
-   * open (not while the process drains), and each turn's start and end, so it
-   * can wait for the turns in flight before it stops.
+   * open (not while the process drains, nor past its cap), and each turn's
+   * start and end, so it can wait for the turns in flight before it stops.
    */
   lifecycle?: AgentLifecycle;
+  /**
+   * The place the serving process took for this connection when it admitted
+   * it, which the connection's first session holds. Given back when the
+   * connection closes without a session.
+   */
+  reserved?: SessionPlace;
   /** The process's environment, which `providers/list` reports the default routes from. */
   env?: Record<string, string | undefined>;
 }
 
 export interface AgentLifecycle {
-  admit(): boolean;
+  /**
+   * A place for a new session, or why there is none. `reserved` is the
+   * connection's own place, which the first session takes; a refusal gives it
+   * back.
+   */
+  openSession(reserved?: SessionPlace): SessionPlace | SessionRefusal;
   turnStarted(): void;
   turnEnded(): void;
 }
+
+/** One of the sessions the serving process holds; `release` gives it back, and is safe to repeat. */
+export interface SessionPlace {
+  release(): void;
+}
+
+/** Why a new session may not open: the process drains, or holds as many sessions as it may. */
+export type SessionRefusal = "draining" | "at_capacity";
+
+const REFUSALS: Record<SessionRefusal, string> = {
+  draining: "the agent is draining",
+  at_capacity: "the agent is at capacity",
+};
 
 export function createAgent(opts: AgentOptions): acp.AgentApp {
   const sessions = new Map<string, AgentSession>();
   // One agent per connection, so this is the connection's own provider configuration.
   const routes: ProviderRoutes = new Map();
   const env = opts.env ?? process.env;
+  // The connection's own place, until its first session takes it or the connection closes.
+  let reserved = opts.reserved;
+  let closed = false;
 
   return acp
     .agent({ name: "nimblebrain-agent" })
@@ -132,9 +161,13 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
     })
     .onRequest(acp.methods.agent.session.new, async (ctx) => {
       const sent = sessionOptionsOf(ctx.params._meta?.[SESSION_META_KEY]);
-      if (opts.lifecycle && !opts.lifecycle.admit()) {
-        throw acp.RequestError.internalError(undefined, "the agent is draining");
+      // Taken before anything awaits, so sessions opening at once cannot pass the cap together.
+      const opened = opts.lifecycle?.openSession(reserved);
+      reserved = undefined;
+      if (typeof opened === "string") {
+        throw acp.RequestError.internalError(undefined, REFUSALS[opened]);
       }
+      const place = opened;
       const { history, ...overrides } = sent;
       const access = sessionAccess(routes);
       const settings: SessionSettings = { ...opts.defaults, ...overrides };
@@ -143,10 +176,17 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
       const router = await connectMcpToolRouter(
         ctx.params.mcpServers.map((server) => reachable(server, ctx.client)),
       ).catch((err: unknown) => {
+        place?.release();
         const failed = agentError(err, credentialsOf(access, env, ctx.params.mcpServers));
         log.warn("[acp] session not opened", { ...failureOf(err), reason: failed.message });
         throw failed;
       });
+      if (closed) {
+        // The connection closed while the session opened: nothing will close the session.
+        place?.release();
+        await router.close();
+        throw acp.RequestError.internalError(undefined, "the connection closed");
+      }
       const sessionId = crypto.randomUUID();
       const prior = history ? decodeMessages(history) : [];
       logSessionOpened(sessionId, settings, {
@@ -160,6 +200,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         history: prior,
         ...(access ? { access } : {}),
         mcpServers: ctx.params.mcpServers,
+        ...(place ? { place } : {}),
       });
       return { sessionId };
     })
@@ -267,16 +308,21 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
       const session = sessions.get(ctx.params.sessionId);
       sessions.delete(ctx.params.sessionId);
       if (session) log.info("[acp] session closed", { session_id: ctx.params.sessionId });
+      session?.place?.release();
       session?.turn?.abort();
       await session?.router.close();
       return {};
     })
     .onConnect((connection) => {
       void connection.closed.then(async () => {
+        closed = true;
         if (sessions.size > 0) {
           log.info("[acp] connection closed", { open_sessions: [...sessions.keys()] });
         }
+        reserved?.release();
+        reserved = undefined;
         for (const session of sessions.values()) {
+          session.place?.release();
           session.turn?.abort();
           await session.router.close();
         }

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectionAuthFrom } from "../../src/cli.ts";
+import { connectionAuthFrom, maxSessionsFrom } from "../../src/cli.ts";
 
 describe("serve's connection check, from the environment", () => {
   test("needs the runtime's key set and issuer", () => {
@@ -49,5 +49,21 @@ describe("serve's connection check, from the environment", () => {
 
   test("runs without one only when told to", () => {
     expect(connectionAuthFrom({ NB_AGENT_AUTH: "none" })).toBeNull();
+  });
+});
+
+describe("serve's session cap, from the environment", () => {
+  test("is none when unset or empty, so an install that sets nothing is unchanged", () => {
+    expect(maxSessionsFrom({})).toEqual({});
+    expect(maxSessionsFrom({ NB_AGENT_MAX_SESSIONS: "" })).toEqual({});
+  });
+
+  test("takes a positive integer and refuses anything else", () => {
+    expect(maxSessionsFrom({ NB_AGENT_MAX_SESSIONS: "12" })).toEqual({ maxSessions: 12 });
+    for (const bad of ["0", "-3", "1.5", "many"]) {
+      expect(() => maxSessionsFrom({ NB_AGENT_MAX_SESSIONS: bad })).toThrow(
+        /NB_AGENT_MAX_SESSIONS must be a positive integer/,
+      );
+    }
   });
 });

@@ -413,7 +413,9 @@ describe("a turn that fails on a model call", () => {
           throw new Error('nimblebrain-agent has no provider "nowhere"');
         },
         defaults: DEFAULTS,
-        lifecycle: { admit: () => true, turnStarted: () => started++, turnEnded: () => ended++ },
+        lifecycle: {
+          openSession: () => ({ release: () => {} }),
+          turnStarted: () => started++, turnEnded: () => ended++ },
       }),
     );
     await connection.agent.request(acp.methods.agent.initialize, {

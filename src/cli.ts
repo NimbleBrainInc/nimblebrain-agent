@@ -26,6 +26,7 @@
  *   NB_AGENT_HOST               address to bind       default 127.0.0.1
  *   NB_AGENT_PORT               port                   default 8080
  *   NB_AGENT_DRAIN_MS           longest drain wait     default 900000
+ *   NB_AGENT_MAX_SESSIONS       most sessions held at once (a positive integer); unset, no cap
  *   NB_AGENT_AUTH_JWKS_URL      the runtime's public key set, which connection credentials verify against
  *   NB_AGENT_AUTH_JWKS_FILE     or a file holding that key set (exactly one of the two)
  *   NB_AGENT_AUTH_ISSUER        the issuer those credentials name (the runtime's public origin)
@@ -118,6 +119,12 @@ export function connectionAuthFrom(env: Env): ConnectionAuth | null {
   return createConnectionAuth({ jwksUrl, jwksFile, issuer });
 }
 
+/** The worker's session cap, from the environment: none when unset. */
+export function maxSessionsFrom(env: Env): { maxSessions?: number } {
+  const max = intFrom(env, "NB_AGENT_MAX_SESSIONS");
+  return max === undefined ? {} : { maxSessions: max };
+}
+
 /** Serve over HTTP until SIGTERM or SIGINT, then drain. */
 export async function serveWorker(env: Env = process.env): Promise<void> {
   const worker = await serveHttp(
@@ -127,6 +134,7 @@ export async function serveWorker(env: Env = process.env): Promise<void> {
       port: intFrom(env, "NB_AGENT_PORT") ?? DEFAULT_PORT,
       auth: connectionAuthFrom(env),
       drainMs: intFrom(env, "NB_AGENT_DRAIN_MS") ?? DEFAULT_DRAIN_MS,
+      ...maxSessionsFrom(env),
     },
   );
   log.info(`[serve] nimblebrain-agent ${AGENT_VERSION} serving ACP at ${worker.url}`);
