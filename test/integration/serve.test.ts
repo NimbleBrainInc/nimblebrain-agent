@@ -6,7 +6,13 @@ import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { SessionSettings } from "../../src/acp/session-options.ts";
 import type { ModelAccess } from "../../src/model/resolve.ts";
 import { CONNECTION_AUDIENCE, createConnectionAuth } from "../../src/serve/connection-auth.ts";
-import { serveHttp, type Worker } from "../../src/serve/http.ts";
+import {
+  AT_CAPACITY_BODY,
+  AT_CAPACITY_RETRY_AFTER_S,
+  type Readiness,
+  serveHttp,
+  type Worker,
+} from "../../src/serve/http.ts";
 import { createEchoModel } from "../helpers/echo-model.ts";
 import { type StubMcp, startStubMcp } from "../helpers/stub-mcp.ts";
 
@@ -51,7 +57,10 @@ function credential(privateKey: KeyObject, aud = CONNECTION_AUDIENCE): string {
   return `${input}.${sign(null, Buffer.from(input), privateKey).toString("base64url")}`;
 }
 
-async function start(resolveModel: (model: string, access?: ModelAccess) => LanguageModelV4) {
+async function start(
+  resolveModel: (model: string, access?: ModelAccess) => LanguageModelV4,
+  maxSessions?: number,
+) {
   const { privateKey, jwksUrl } = runtimeKey();
   worker = await serveHttp(
     { resolveModel, defaults: DEFAULTS },
@@ -60,6 +69,7 @@ async function start(resolveModel: (model: string, access?: ModelAccess) => Lang
       port: 0,
       auth: createConnectionAuth({ jwksUrl, issuer: ISSUER }),
       drainMs: 5_000,
+      ...(maxSessions ? { maxSessions } : {}),
     },
   );
   return { url: worker.url, token: credential(privateKey), privateKey };
@@ -90,7 +100,8 @@ async function connect(url: string, token: string) {
     });
   const setProvider = (route: acp.SetProviderRequest) =>
     agent.request(acp.methods.agent.providers.set, route);
-  return { agent, open, prompt, setProvider, updates, close: () => connection.close() };
+  const end = (sessionId: string) => agent.request(acp.methods.agent.session.close, { sessionId });
+  return { agent, open, prompt, end, setProvider, updates, close: () => connection.close() };
 }
 
 const echo = () => createEchoModel({ responses: [{ text: "hello" }, { text: "again" }] });
@@ -170,15 +181,15 @@ describe("nimblebrain-agent serve", () => {
     const ready = await fetch(url.replace("/acp", "/readyz"));
     expect(ready.status).toBe(503);
     await expect(client.open()).rejects.toThrow(/draining/);
-    expect(
-      (
-        await fetch(url, {
-          method: "POST",
-          headers: { authorization: `Bearer ${token}` },
-          body: "{}",
-        })
-      ).status,
-    ).toBe(503);
+    // A draining worker answers `draining`, never the cap's refusal, and asks for no retry.
+    const refused = await fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      body: "{}",
+    });
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("retry-after")).toBeNull();
+    expect(await refused.text()).toBe("draining");
 
     // The turn's response reaches the client before the drain closes the connection.
     release();
@@ -195,5 +206,166 @@ describe("nimblebrain-agent serve", () => {
         { hostname: "0.0.0.0", port: 0, auth: null, drainMs: 1 },
       ),
     ).rejects.toThrow(/only loopback/);
+  });
+});
+
+/** What the worker's readiness probe answers. */
+async function readiness(url: string): Promise<{ status: number; body: Readiness }> {
+  const res = await fetch(url.replace("/acp", "/readyz"));
+  return { status: res.status, body: (await res.json()) as Readiness };
+}
+
+/** A new connection's first request, as the runtime sends it. */
+function initialize(url: string, token: string): Promise<Response> {
+  return fetch(url, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 0,
+      method: "initialize",
+      params: { protocolVersion: acp.PROTOCOL_VERSION },
+    }),
+  });
+}
+
+/** Wait until the worker reports `sessions` held: a close reaches it after the client returns. */
+async function held(url: string, sessions: number): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    if ((await readiness(url)).body.sessions === sessions) return;
+    await Bun.sleep(10);
+  }
+  throw new Error(`the worker never held ${sessions} sessions`);
+}
+
+describe("nimblebrain-agent serve with a session cap", () => {
+  test("refuses a new connection past the cap with 503, Retry-After and a body naming capacity", async () => {
+    const { url, token } = await start(() => echo(), 2);
+    const a = await connect(url, token);
+    const b = await connect(url, token);
+    const { sessionId } = await a.open();
+    await b.open();
+
+    const refused = await initialize(url, token);
+    expect(refused.status).toBe(503);
+    expect(refused.headers.get("retry-after")).toBe(String(AT_CAPACITY_RETRY_AFTER_S));
+    expect(await refused.text()).toBe(AT_CAPACITY_BODY);
+    // The SDK's client fails to connect, naming the worker's answer.
+    await expect(connect(url, token)).rejects.toThrow(/503.*at capacity/);
+
+    // The sessions already open are untouched.
+    expect((await a.prompt(sessionId, "still here?")).stopReason).toBe("end_turn");
+    a.close();
+    b.close();
+  });
+
+  test("a session that closes, or a connection that does, gives its place back", async () => {
+    const { url, token } = await start(() => echo(), 1);
+    const a = await connect(url, token);
+    const { sessionId } = await a.open();
+    expect((await initialize(url, token)).status).toBe(503);
+
+    await a.end(sessionId);
+    await held(url, 0);
+    const b = await connect(url, token);
+    await b.open();
+    expect((await initialize(url, token)).status).toBe(503);
+
+    b.close();
+    await held(url, 0);
+    const c = await connect(url, token);
+    await c.open();
+    c.close();
+  });
+
+  test("a connection holds its place from initialize, so connections arriving together cannot pass the cap", async () => {
+    const { url, token } = await start(() => echo(), 1);
+    const answers = await Promise.all([1, 2, 3, 4].map(() => initialize(url, token)));
+    expect(answers.map((r) => r.status).sort()).toEqual([200, 503, 503, 503]);
+    expect((await readiness(url)).body.sessions).toBe(1);
+  });
+
+  test("a connection that never opens a session gives its place back when it closes", async () => {
+    const { url, token } = await start(() => echo(), 1);
+    const probe = await connect(url, token);
+    expect((await readiness(url)).body).toEqual({
+      status: "at_capacity",
+      sessions: 1,
+      maxSessions: 1,
+    });
+    probe.close();
+    await held(url, 0);
+  });
+
+  test("a refused initialize gives its place back", async () => {
+    const { url, token } = await start(() => echo(), 1);
+    const bad = await fetch(url, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(bad.status).toBeGreaterThanOrEqual(400);
+    expect(bad.status).not.toBe(503);
+    await held(url, 0);
+  });
+
+  test("a refused session/new gives its place back", async () => {
+    const { url, token } = await start(() => echo(), 1);
+    const a = await connect(url, token);
+    await expect(
+      a.agent.request(acp.methods.agent.session.new, {
+        cwd: "/",
+        mcpServers: [],
+        systemPrompt: {
+          mode: "override",
+          content: [{ type: "image", data: "", mimeType: "image/png" }],
+        },
+      }),
+    ).rejects.toThrow(/text content only/);
+    await held(url, 0);
+    // The connection may still open a session, and a new connection is admitted once it closes.
+    await a.open();
+    a.close();
+    await held(url, 0);
+    const b = await connect(url, token);
+    await b.open();
+    b.close();
+  });
+
+  test("readiness stays 200 at the cap, reporting the sessions held and the cap", async () => {
+    const { url, token } = await start(() => echo(), 2);
+    expect(await readiness(url)).toEqual({
+      status: 200,
+      body: { status: "ready", sessions: 0, maxSessions: 2 },
+    });
+    const a = await connect(url, token);
+    const { sessionId } = await a.open();
+    const b = await connect(url, token);
+    await b.open();
+    // A worker leaving the Service would strand its connections' later requests, so the cap
+    // only refuses new connections; readiness reports it.
+    expect(await readiness(url)).toEqual({
+      status: 200,
+      body: { status: "at_capacity", sessions: 2, maxSessions: 2 },
+    });
+    // Liveness is the process, not its load.
+    expect((await fetch(url.replace("/acp", "/healthz"))).status).toBe(200);
+
+    await a.end(sessionId);
+    await held(url, 1);
+    expect((await readiness(url)).body.status).toBe("ready");
+    a.close();
+    b.close();
+  });
+
+  test("with no cap, every connection is admitted and readiness reports no cap", async () => {
+    const { url, token } = await start(() => echo());
+    const clients = await Promise.all([1, 2, 3, 4, 5].map(() => connect(url, token)));
+    await Promise.all(clients.map((c) => c.open()));
+    expect(await readiness(url)).toEqual({
+      status: 200,
+      body: { status: "ready", sessions: 5, maxSessions: null },
+    });
+    for (const c of clients) c.close();
   });
 });
