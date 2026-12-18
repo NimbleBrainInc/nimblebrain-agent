@@ -7,6 +7,10 @@ name: Release
 # exact manifest as `:vX.Y.Z`, so what ships is byte-for-byte what main built and
 # tested (the source-image-exists guard below is the proof ci.yml gated it).
 #
+# Each `:<sha>` is a multi-platform index (linux/amd64 + linux/arm64), built
+# natively per platform by ci.yml. Both steps below move the index itself, never
+# one platform's manifest, so every platform ships and each host pulls its own.
+#
 #   ECR  (deploys)          : retag :<sha> -> :vX.Y.Z via put-image.
 #   GHCR (public pulls)     : copy the same ECR :<sha> manifest to the GHCR tags via
 #                             `buildx imagetools create`; main never pushes GHCR, so
@@ -18,7 +22,7 @@ name: Release
 #
 # Guards: the ECR repo must be IMMUTABLE, and the `:<sha>` source must exist (if not,
 # the commit never built on main — fail loud; re-run via workflow_dispatch with
-# rebuild=true for an EMERGENCY rebuild).
+# rebuild=true for an EMERGENCY rebuild) and hold both platforms.
 
 on:
   push:
@@ -72,7 +76,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
+      # Docker Hub refuses anonymous pulls from shared runner IPs, so BuildKit
+      # itself, and every docker.io image a rebuild pulls (the Dockerfile frontend,
+      # base images), come through Google's Docker Hub mirror first.
       - uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
@@ -117,7 +129,8 @@ jobs:
       # ── EMERGENCY rebuild path (workflow_dispatch + rebuild=true) ──────────────
       # Build from source instead of promoting the image main built. Loud on purpose:
       # the release won't be byte-for-byte. Pushes the same ECR + GHCR tag set the
-      # normal path produces.
+      # normal path produces, for linux/amd64 only: this job runs on one amd64
+      # runner, so arm64 hosts build a rebuilt tag from source.
       - name: Compute rebuild tags (EMERGENCY)
         if: ${{ github.event.inputs.rebuild == 'true' }}
         id: rb
@@ -154,11 +167,15 @@ jobs:
         run: echo "::warning::REBUILT the worker image for $VERSION from source — NOT the image main built and tested. The release is not byte-for-byte."
 
       # ── Normal path: promote-by-retag ─────────────────────────────────────────
-      # ECR: retag the :<sha> manifest -> :vX.Y.Z, with three guards (immutable repo /
-      # source exists / idempotent). Every guard runs before anything is written.
+      # ECR: retag the :<sha> manifest -> :vX.Y.Z, with four guards (immutable repo /
+      # source exists / source holds both platforms / idempotent). Every guard runs
+      # before anything is written. The manifest batch-get-image returns is the
+      # index itself (its media type is in the body), so put-image tags the whole
+      # index and the digest compare is index to index.
       - name: Promote-by-retag in ECR
         if: ${{ github.event.inputs.rebuild != 'true' }}
         env:
+          REG: ${{ steps.ecr.outputs.registry }}
           VERSION: ${{ steps.r.outputs.version }}
           SRC: ${{ steps.r.outputs.sha }}
         run: |
@@ -174,6 +191,15 @@ jobs:
           MAN="$(aws ecr batch-get-image --repository-name "$REPO" --image-ids imageTag="$SRC" --query 'images[0].imageManifest' --output text 2>/dev/null || true)"
           if [ -z "$MAN" ] || [ "$MAN" = "None" ]; then
             echo "::error::No image $REPO:$SRC for this commit — it never built on main. To release anyway, re-run via 'Run workflow' with rebuild=true (and know the release won't be byte-for-byte)."
+            exit 1
+          fi
+
+          # Guard 3: the source must be the multi-platform index, or the release would
+          # ship one platform under a tag that every host pulls.
+          PLATFORMS="$(docker buildx imagetools inspect "$REG/$REPO:$SRC" --raw \
+            | jq -r '[.manifests[]?.platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')"
+          if [ "$PLATFORMS" != "linux/amd64,linux/arm64" ]; then
+            echo "::error::$REPO:$SRC holds '$PLATFORMS', expected linux/amd64,linux/arm64 — release a commit main built as a multi-platform image"
             exit 1
           fi
 
@@ -215,6 +241,15 @@ jobs:
           fi
           args=(); for t in "${tags[@]}"; do args+=(-t "$t"); done
           docker buildx imagetools create "${args[@]}" "$REG/$ECR_REPO:$SHA"
+          # The public tags must resolve to both platforms, so an arm64 host pulls
+          # its own image.
+          for t in "${tags[@]}"; do
+            platforms="$(docker buildx imagetools inspect "$t" --raw \
+              | jq -r '[.manifests[]?.platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')"
+            [ "$platforms" = "linux/amd64,linux/arm64" ] \
+              || { echo "::error::$t holds '$platforms', expected linux/amd64,linux/arm64"; exit 1; }
+            echo "$t: $platforms"
+          done
           echo "distributed $SHA to GHCR as $VERSION"
 
   github-release:

@@ -37,10 +37,19 @@ jobs:
   # rebuild. Needing `verify` means an image only exists in ECR if its tree passed
   # the checks.
   #
-  # The ECR repo is immutable: a `<sha>` tag is written once. `skip-existing`
-  # skips the build when this commit's tag is already pushed, so a second push
-  # run of the same commit, or "Re-run failed jobs" after a partial push,
-  # completes instead of failing on the immutable tag.
+  # The `:<sha>` tag is a multi-platform index (linux/amd64 + linux/arm64), so the
+  # image runs natively on arm64 hosts (Apple Silicon, Graviton) and an amd64 host
+  # still pulls the amd64 image. Each platform builds natively on its own runner
+  # (build-image): the image runs Bun, which is unreliable under QEMU emulation.
+  # Each leg pushes its image to ECR untagged by digest; build-and-push then joins
+  # the digests under the one `:<sha>` tag. release.yml retags and copies that
+  # index whole.
+  #
+  # The ECR repo is immutable: a `<sha>` tag is written once. Both jobs skip when
+  # this commit's tag already holds this commit's build, so a second push run of
+  # the same commit, or "Re-run failed jobs" after a partial push, completes
+  # instead of failing on the immutable tag. A leg pushes untagged, so rebuilding
+  # a leg never collides with anything.
   #
   # `if` restricts this to pushes to main (post-merge), never PRs, so the OIDC/ECR
   # credentials are never exposed to fork PRs. A push run is never cancelled: on a
@@ -48,15 +57,105 @@ jobs:
   # run's own id.
   #
   # Optional until configured: with `vars.AWS_ROLE_ARN` unset (the ECR repo and
-  # its OIDC role not yet provisioned, or a fork) the job says so and pushes
+  # its OIDC role not yet provisioned, or a fork) the jobs say so and push
   # nothing, so CI stays green.
-  build-and-push:
-    name: Build & Push Image
+  build-image:
+    name: Build image (${{ matrix.arch }})
     needs: [verify]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    # Two push runs of one commit would otherwise build side by side, both find no
-    # `<sha>` tag, and the second push fails on the immutable tag. Queued per
-    # commit, the second starts after the first has pushed and skips its build.
+    # Two push runs of one commit would otherwise build side by side. Queued per
+    # commit and platform, the second starts after the first has finished, and
+    # skip-existing then skips its build once the first run has tagged the image.
+    concurrency:
+      group: build-image-${{ github.sha }}-${{ matrix.arch }}
+      cancel-in-progress: false
+    strategy:
+      # One platform failing leaves the other's digest in place, so "Re-run failed
+      # jobs" rebuilds only the failed platform.
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      id-token: write
+      contents: read
+    # Each leg sets only its own architecture's output; a matrix job's outputs
+    # merge across legs, so build-and-push sees both.
+    outputs:
+      agent_amd64: ${{ steps.digests.outputs.agent_amd64 }}
+      agent_arm64: ${{ steps.digests.outputs.agent_arm64 }}
+    steps:
+      - name: Check image push config
+        id: cfg
+        env:
+          ROLE: ${{ vars.AWS_ROLE_ARN }}
+        run: |
+          if [ -n "$ROLE" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::image push not configured (need the AWS_ROLE_ARN repo variable) — skipping"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.cfg.outputs.enabled == 'true'
+        uses: actions/checkout@v7
+      # buildx (docker-container driver) is required for the GitHub Actions layer
+      # cache used by ./.github/actions/build-push-image.
+      # Docker Hub refuses anonymous pulls from shared runner IPs, so BuildKit
+      # itself, and every docker.io image a build pulls (the Dockerfile frontend,
+      # base images), come through Google's Docker Hub mirror first.
+      - if: steps.cfg.outputs.enabled == 'true'
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
+      - if: steps.cfg.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - if: steps.cfg.outputs.enabled == 'true'
+        uses: aws-actions/amazon-ecr-login@v2
+        id: ecr
+      - name: Set image tag
+        if: steps.cfg.outputs.enabled == 'true'
+        id: tag
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build and push worker image
+        if: steps.cfg.outputs.enabled == 'true'
+        id: build
+        uses: ./.github/actions/build-push-image
+        with:
+          context: .
+          file: Dockerfile
+          platform: linux/${{ matrix.arch }}
+          cache-scope: agent
+          skip-existing: "true"
+          tags: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-agent:${{ steps.tag.outputs.sha }}
+          push-by-digest: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-agent
+      - name: Record digest
+        if: steps.cfg.outputs.enabled == 'true'
+        id: digests
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          if [ -n "$DIGEST" ]; then echo "agent_$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"; fi
+          echo "agent ${DIGEST:-skipped (tag exists)}"
+
+  # Join the per-platform digests under the `:<sha>` tag as one multi-platform
+  # index. A tag that already holds this commit's build is left as it is;
+  # otherwise both platforms' digests must be present, or the job fails before
+  # writing the immutable tag. The tag must then list both platforms.
+  build-and-push:
+    name: Build & Push Image
+    needs: [build-image]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     concurrency:
       group: build-and-push-${{ github.sha }}
       cancel-in-progress: false
@@ -80,10 +179,15 @@ jobs:
           fi
       - if: steps.cfg.outputs.enabled == 'true'
         uses: actions/checkout@v7
-      # buildx (docker-container driver) is required for the GitHub Actions layer
-      # cache used by ./.github/actions/build-push-image.
+      # Docker Hub refuses anonymous pulls from shared runner IPs, so BuildKit
+      # itself comes through Google's Docker Hub mirror.
       - if: steps.cfg.outputs.enabled == 'true'
         uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: image=mirror.gcr.io/moby/buildkit:buildx-stable-1
+          buildkitd-config-inline: |
+            [registry."docker.io"]
+              mirrors = ["mirror.gcr.io"]
       - if: steps.cfg.outputs.enabled == 'true'
         uses: aws-actions/configure-aws-credentials@v6
         with:
@@ -96,15 +200,37 @@ jobs:
         if: steps.cfg.outputs.enabled == 'true'
         id: tag
         run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Build and push worker image
+      - name: Tag the multi-platform image
         if: steps.cfg.outputs.enabled == 'true'
-        uses: ./.github/actions/build-push-image
-        with:
-          context: .
-          file: Dockerfile
-          cache-scope: agent
-          skip-existing: "true"
-          tags: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-agent:${{ steps.tag.outputs.sha }}
+        env:
+          REPO: ${{ steps.ecr.outputs.registry }}/nimblebrain/nimblebrain-agent
+          SHA: ${{ steps.tag.outputs.sha }}
+          REVISION: ${{ github.sha }}
+          AMD64: ${{ needs.build-image.outputs.agent_amd64 }}
+          ARM64: ${{ needs.build-image.outputs.agent_arm64 }}
+        run: |
+          set -euo pipefail
+          tag="$REPO:$SHA"
+          if out=$(docker buildx imagetools inspect "$tag" --format '{{json .Image}}' 2>&1); then
+            if ! grep -qE "\"org\.opencontainers\.image\.revision\": *\"$REVISION\"" <<< "$out"; then
+              echo "::error::$tag exists but is not an image of $REVISION"; exit 1
+            fi
+            echo "exists: $tag"
+          elif ! grep -qF ": not found" <<< "$out"; then
+            echo "::error::could not inspect $tag: $out"; exit 1
+          else
+            if [ -z "$AMD64" ] || [ -z "$ARM64" ]; then
+              echo "::error::$tag is missing and a platform digest is absent (amd64='$AMD64' arm64='$ARM64'); re-run the build-image jobs"
+              exit 1
+            fi
+            docker buildx imagetools create -t "$tag" "$REPO@$AMD64" "$REPO@$ARM64"
+          fi
+          # The tag must resolve to both platforms before staging rolls onto it.
+          platforms=$(docker buildx imagetools inspect "$tag" --raw \
+            | jq -r '[.manifests[]?.platform | select(.os != "unknown") | "\(.os)/\(.architecture)"] | sort | join(",")')
+          [ "$platforms" = "linux/amd64,linux/arm64" ] \
+            || { echo "::error::$tag holds '$platforms', expected linux/amd64,linux/arm64"; exit 1; }
+          echo "tagged $tag ($platforms)"
 
   # Wake the staging reconciler in the private deploy-config repo once this build's
   # image is in ECR. The reconciler moves staging's agent workers to the newest
