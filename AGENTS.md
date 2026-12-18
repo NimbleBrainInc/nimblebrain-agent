@@ -42,6 +42,11 @@ together.
   the field to use (`REPLACED_OPTIONS` in `src/acp/session-options.ts`).
 - **stdout is the protocol.** Every log line goes to stderr (`src/observability/log.ts` already does).
   Never write to stdout outside the ACP stream.
+- **A host's provider configuration arrives over `providers/set`, not the environment.** `local`
+  (any OpenAI-compatible server) has no key, base URL variable or default endpoint: the host routes
+  it, with headers only when the server takes a credential, and unrouted it refuses. The host is the
+  one source of its providers' endpoints and keys; the `*_API_KEY`/`*_BASE_URL` variables are the
+  standalone process's own, and a new provider gets none it does not need.
 - **A credential is never logged or stored.** A provider route's headers (`providers/set`) and the
   bearer on a worker's requests live in memory for as long as they are used; a refusal logs its reason, never
   the credential.

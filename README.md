@@ -21,7 +21,7 @@ Point an ACP client at that command. A session runs on these defaults:
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `NB_AGENT_MODEL` | `provider:model`: `anthropic`, `openai`, `google`, `xai`, `nebius`, `greenpt` or `cloudflare` | `anthropic:claude-sonnet-4-6` |
+| `NB_AGENT_MODEL` | `provider:model`: `anthropic`, `openai`, `google`, `xai`, `nebius`, `greenpt`, `cloudflare` or `local` (below) | `anthropic:claude-sonnet-4-6` |
 | `NB_AGENT_SYSTEM_PROMPT` | The system prompt | a short general one |
 | `NB_AGENT_MAX_ITERATIONS` | Loop iterations per turn (at most 50) | 25 |
 | `NB_AGENT_MAX_INPUT_TOKENS` | Input-token cap per model call | 500000 |
@@ -29,6 +29,14 @@ Point an ACP client at that command. A session runs on these defaults:
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY`, `XAI_API_KEY`, `NEBIUS_API_KEY`, `GREENPT_API_KEY`, `CLOUDFLARE_API_KEY` | The provider's key | none |
 | `ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `GOOGLE_GENERATIVE_AI_BASE_URL`, `XAI_BASE_URL`, `NEBIUS_BASE_URL`, `GREENPT_BASE_URL`, `CLOUDFLARE_BASE_URL` | Send that provider's calls to a gateway instead | the provider's |
 | `CLOUDFLARE_ACCOUNT_ID` | The Cloudflare account Workers AI runs under, which its endpoint carries; not needed with `CLOUDFLARE_BASE_URL` or a `providers/set` route | none |
+
+`local` is any OpenAI-compatible server (Ollama, LM Studio, vLLM). It has no key, endpoint or
+variable of its own: a client routes it with `providers/set` (below), and until then a `local:` model
+refuses with an error naming that. Its model id is whatever the server serves (`local:llama3.2:3b`),
+in the catalog or not. A model outside the catalog has no known window, so a session on one should
+send `maxInputTokens` and `maxOutputTokens`: the input cap is then the whole message budget (no
+per-call overhead is subtracted), and the output cap is used as given (`NB_AGENT_MAX_OUTPUT_TOKENS`,
+else 16384, when the session sends none).
 
 ### As a worker
 
@@ -133,8 +141,9 @@ nimblebrain-agent takes these ACP fields (both unstable in the spec) and adverti
 - **`systemPrompt` on `session/new`** (`sessionCapabilities.systemPrompt`, append and override).
   `override` replaces nimblebrain-agent's own prompt; `append` adds to it. Text content only.
 - **`providers/list`, `providers/set`, `providers/disable`** (`agentCapabilities.providers`). Every
-  provider is listed with its protocol (`anthropic`, `openai`, or `gemini` for Google; xAI, Nebius and
-  GreenPT speak `openai`) and where its calls go now. `providers/set` sends that provider's calls to
+  provider is listed with its protocol (`anthropic`, `openai`, or `gemini` for Google; xAI, Nebius,
+  GreenPT, Cloudflare and `local` speak `openai`) and where its calls go now; a provider with nowhere to
+  go (disabled, or `local` before a route is set) lists `current: null`. `providers/set` sends that provider's calls to
   `baseUrl` with exactly `headers`, and never with the worker's own key; empty headers send no
   authorization. `providers/disable` makes the provider refuse calls. The configuration belongs to the
   connection (`serve` gives each connection an agent of its own) and reaches the sessions opened after it.

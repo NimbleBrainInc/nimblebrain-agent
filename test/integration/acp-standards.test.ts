@@ -114,6 +114,7 @@ describe("providers", () => {
       "nebius",
       "greenpt",
       "cloudflare",
+      "local",
     ]);
     expect(byId.anthropic).toEqual({
       providerId: "anthropic",
@@ -124,6 +125,32 @@ describe("providers", () => {
     expect(byId.openai?.current?.baseUrl).toBe("https://proxy.example/v1");
     expect(byId.google?.supported).toEqual(["gemini"]);
     expect(byId.nebius?.supported).toEqual(["openai"]);
+    // A local server has no route of the process's own: it is off until a client sets one.
+    expect(byId.local).toEqual({
+      providerId: "local",
+      supported: ["openai"],
+      required: false,
+      current: null,
+    });
+    c.close();
+  });
+
+  test("local is routed by providers/set alone, with or without a credential", async () => {
+    const c = await connect({ LOCAL_BASE_URL: "http://127.0.0.1:11434/v1" });
+    await c.agent.request(acp.methods.agent.providers.set, {
+      providerId: "local",
+      apiType: "openai",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    });
+    await c.turn();
+    expect(c.accesses.at(-1)).toEqual({
+      providers: { local: { baseUrl: "http://127.0.0.1:11434/v1", headers: {} } },
+    });
+    const { providers } = await c.agent.request(acp.methods.agent.providers.list, {});
+    expect(providers.find((p) => p.providerId === "local")?.current).toEqual({
+      apiType: "openai",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    });
     c.close();
   });
 

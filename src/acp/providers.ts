@@ -11,6 +11,8 @@
  *   without the process's key following it.
  * - `providers/disable` turns a provider off: a session refuses its calls.
  * - `providers/list` never returns headers: they hold credentials.
+ * - `local` (an OpenAI-compatible server) has no route of the process's own:
+ *   it is reached only once a client sets one, with or without headers.
  * - Nothing is persisted, and nothing here is logged but provider ids.
  */
 
@@ -31,16 +33,18 @@ function isProvider(id: string): id is (typeof PROVIDERS)[number] {
   return (PROVIDERS as readonly string[]).includes(id);
 }
 
-/** `providers/list`: every provider, its protocol, and where its calls go now. */
+/**
+ * `providers/list`: every provider, its protocol, and where its calls go now.
+ * A provider with nowhere to go (disabled, or `local` before a route is set)
+ * lists `current: null`, ACP's "disabled": it refuses calls until it is routed.
+ */
 export function listProviders(routes: ProviderRoutes, env: Env): acp.ListProvidersResponse {
   return {
     providers: PROVIDERS.map((providerId) => {
       const route = routes.get(providerId);
       const apiType = PROVIDER_PROTOCOLS[providerId];
-      const current =
-        route === null
-          ? null
-          : { apiType, baseUrl: route ? route.baseUrl : processBaseUrl(providerId, env) };
+      const baseUrl = route === null ? null : (route?.baseUrl ?? processBaseUrl(providerId, env));
+      const current = baseUrl === null ? null : { apiType, baseUrl };
       return { providerId, supported: [apiType], required: false, current };
     }),
   };
