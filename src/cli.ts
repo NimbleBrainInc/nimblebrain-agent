@@ -19,7 +19,9 @@
  *
  * Model keys: ANTHROPIC_API_KEY / OPENAI_API_KEY, with ANTHROPIC_BASE_URL /
  * OPENAI_BASE_URL to send calls through a gateway instead. A session that
- * brings its own model credential presents that instead of the key.
+ * brings its own model credential presents that instead of the key. A `local`
+ * model (an OpenAI-compatible server) takes no variable: a client routes it
+ * with ACP's providers/set.
  *
  * `serve` reads:
  *

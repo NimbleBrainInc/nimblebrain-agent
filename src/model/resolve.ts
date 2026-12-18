@@ -4,7 +4,9 @@
  *
  * Each provider takes its key from its usual variable and an optional base
  * URL, so a host can point nimblebrain-agent at a gateway that holds the real keys and
- * meters the calls, with no change here.
+ * meters the calls, with no change here. `local` (any OpenAI-compatible server:
+ * Ollama, LM Studio, vLLM) has no key, endpoint or variable of its own: it is
+ * reached only on the route a client sets with ACP's `providers/set`.
  */
 
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -52,14 +54,17 @@ export const PROVIDERS = [
   "nebius",
   "greenpt",
   "cloudflare",
+  "local",
 ] as const;
+
+type Provider = (typeof PROVIDERS)[number];
 
 /**
  * Each provider's API protocol, in ACP's `providers/*` terms. xAI, Nebius,
- * GreenPT and Cloudflare speak OpenAI's API; Gemini's has no well-known name,
- * so it is named.
+ * GreenPT, Cloudflare and a local server speak OpenAI's API (Chat Completions);
+ * Gemini's has no well-known name, so it is named.
  */
-export const PROVIDER_PROTOCOLS: Record<(typeof PROVIDERS)[number], string> = {
+export const PROVIDER_PROTOCOLS: Record<Provider, string> = {
   anthropic: "anthropic",
   openai: "openai",
   google: "gemini",
@@ -67,14 +72,15 @@ export const PROVIDER_PROTOCOLS: Record<(typeof PROVIDERS)[number], string> = {
   nebius: "openai",
   greenpt: "openai",
   cloudflare: "openai",
+  local: "openai",
 };
 
 /**
  * Where each provider's calls go when neither the session nor the process says.
  * Cloudflare's endpoint carries the account, so it has no fixed one
- * ({@link cloudflareBaseUrl}).
+ * ({@link cloudflareBaseUrl}); a local server's is wherever the client says.
  */
-const DEFAULT_BASE_URLS: Record<Exclude<(typeof PROVIDERS)[number], "cloudflare">, string> = {
+const DEFAULT_BASE_URLS: Record<Exclude<Provider, "cloudflare" | "local">, string> = {
   anthropic: "https://api.anthropic.com/v1",
   openai: "https://api.openai.com/v1",
   google: "https://generativelanguage.googleapis.com/v1beta",
@@ -83,8 +89,11 @@ const DEFAULT_BASE_URLS: Record<Exclude<(typeof PROVIDERS)[number], "cloudflare"
   greenpt: "https://api.greenpt.ai/v1",
 };
 
-/** The variable that names each provider's base URL in the process's environment. */
-const BASE_URL_VARS: Record<(typeof PROVIDERS)[number], string> = {
+/**
+ * The variable that names each provider's base URL in the process's environment.
+ * `local` has none: its endpoint is the client's to give, over `providers/set`.
+ */
+const BASE_URL_VARS: Record<Exclude<Provider, "local">, string> = {
   anthropic: "ANTHROPIC_BASE_URL",
   openai: "OPENAI_BASE_URL",
   google: "GOOGLE_GENERATIVE_AI_BASE_URL",
@@ -102,9 +111,10 @@ function cloudflareBaseUrl(accountId: string): string {
 /**
  * Where a provider's calls go on the process's own configuration. Cloudflare's,
  * with no base URL set, is built from `CLOUDFLARE_ACCOUNT_ID`, and names the
- * variable when that is unset too.
+ * variable when that is unset too. `local` has no process route: `null`.
  */
-export function processBaseUrl(provider: (typeof PROVIDERS)[number], env: Env): string {
+export function processBaseUrl(provider: Provider, env: Env): string | null {
+  if (provider === "local") return null;
   const set = env[BASE_URL_VARS[provider]];
   if (set) return set;
   if (provider !== "cloudflare") return DEFAULT_BASE_URLS[provider];
@@ -164,6 +174,21 @@ interface ClientAccess {
 }
 
 /**
+ * The route the client set for a provider, if any. A provider the client
+ * disabled refuses the call.
+ */
+function sessionRoute(
+  provider: string,
+  access: ModelAccess | undefined,
+): ProviderRoute | undefined {
+  const route = access?.providers?.[provider];
+  if (route === null) {
+    throw new Error(`Provider "${provider}" is disabled for this session (providers/disable)`);
+  }
+  return route;
+}
+
+/**
  * One provider's key, base URL and fetch: the client's route for the provider
  * when it set one, else the process's key and base URL variable.
  */
@@ -173,10 +198,7 @@ function clientAccess(
   provider: string,
   access: ModelAccess | undefined,
 ): ClientAccess {
-  const route = access?.providers?.[provider];
-  if (route === null) {
-    throw new Error(`Provider "${provider}" is disabled for this session (providers/disable)`);
-  }
+  const route = sessionRoute(provider, access);
   if (route) {
     return { apiKey: ROUTE_KEY_PLACEHOLDER, baseURL: route.baseUrl, fetch: routeFetch(route) };
   }
@@ -256,6 +278,25 @@ function resolveModel(model: string, env: Env, access?: ModelAccess): LanguageMo
         baseURL: baseURL ?? cloudflareBaseUrl(required(env, "CLOUDFLARE_ACCOUNT_ID")),
         includeUsage: true,
         transformRequestBody: cloudflareRequestBody,
+      }).languageModel(modelId);
+    }
+    // Any OpenAI-compatible server (Ollama, LM Studio, vLLM), on the client's
+    // route alone: no process key or endpoint. The model id is whatever the
+    // server serves, catalog or not. A route with no headers sends no
+    // Authorization at all, since a local server usually takes none.
+    case "local": {
+      const route = sessionRoute(provider, access);
+      if (!route) {
+        throw new Error(
+          'Provider "local" has no route: the client must set its base URL with ACP\'s providers/set',
+        );
+      }
+      return createOpenAICompatible({
+        name: "local",
+        baseURL: route.baseUrl,
+        fetch: routeFetch(route),
+        includeUsage: true,
+        supportsStructuredOutputs: true,
       }).languageModel(modelId);
     }
     default:
