@@ -44,7 +44,11 @@ import { DEFAULT_MAX_INPUT_TOKENS, DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS } from
 import { createModelResolver } from "./model/resolve.ts";
 import { log } from "./observability/log.ts";
 import { resolveMaxOutputTokens } from "./runtime/resolve-max-output-tokens.ts";
-import { type ConnectionAuth, createConnectionAuth } from "./serve/connection-auth.ts";
+import {
+  type ConnectionAuth,
+  createConnectionAuth,
+  issuerOrigin,
+} from "./serve/connection-auth.ts";
 import { serveHttp } from "./serve/http.ts";
 
 const DEFAULT_MODEL = "anthropic:claude-sonnet-4-6";
@@ -118,7 +122,11 @@ export function connectionAuthFrom(env: Env): ConnectionAuth | null {
   if (jwksFile && !existsSync(jwksFile)) {
     throw new Error(`NB_AGENT_AUTH_JWKS_FILE ${jwksFile} does not exist`);
   }
-  return createConnectionAuth({ jwksUrl, jwksFile, issuer });
+  return createConnectionAuth({
+    jwksUrl,
+    jwksFile,
+    issuer: issuerOrigin(issuer, "NB_AGENT_AUTH_ISSUER"),
+  });
 }
 
 /** The worker's session cap, from the environment: none when unset. */

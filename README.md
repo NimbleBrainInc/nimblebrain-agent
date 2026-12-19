@@ -53,7 +53,7 @@ NB_AGENT_HOST=0.0.0.0 NB_AGENT_AUTH_JWKS_URL=http://runtime:27247/.well-known/ru
 | `NB_AGENT_HOST`, `NB_AGENT_PORT` | Address to serve on | `127.0.0.1`, `8080` |
 | `NB_AGENT_AUTH_JWKS_URL` | The runtime's public key set | this or `NB_AGENT_AUTH_JWKS_FILE` |
 | `NB_AGENT_AUTH_JWKS_FILE` | A file holding that key set (`{"keys":[…]}`, the same shape) | this or `NB_AGENT_AUTH_JWKS_URL` |
-| `NB_AGENT_AUTH_ISSUER` | The issuer the runtime's credentials name | required |
+| `NB_AGENT_AUTH_ISSUER` | The issuer the runtime's credentials name: its public origin, compared as an origin (case, a default port and a trailing slash do not matter; a path does not start) | required |
 | `NB_AGENT_AUTH=none` | No connection check; refused unless the host is loopback | |
 | `NB_AGENT_DRAIN_MS` | Longest a drain waits for the turns in flight | 900000 |
 | `NB_AGENT_MAX_SESSIONS` | Most sessions the worker holds at once (a positive integer) | no cap |

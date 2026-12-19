@@ -38,7 +38,10 @@ export interface ConnectionAuthOptions {
   jwksUrl?: string;
   /** A file holding that key set, in the same shape. Exactly one of this and `jwksUrl`. */
   jwksFile?: string;
-  /** The issuer the runtime names itself as: its public origin. */
+  /**
+   * The issuer the runtime names itself as: its public origin. Compared as an
+   * origin ({@link issuerOrigin}), so any spelling of the runtime's origin matches.
+   */
   issuer: string;
   audience?: string;
   fetch?: typeof globalThis.fetch;
@@ -60,7 +63,31 @@ interface Jwk {
   kid?: string;
 }
 
+/**
+ * The configured issuer as the origin the runtime signs: `new URL(value).origin`,
+ * which lowercases the scheme and host, drops a default port and a trailing slash,
+ * and writes an international host in punycode, as the runtime does when it
+ * derives its own. A value that is not an origin could never match a credential,
+ * so it is refused here, when the worker starts: one that does not parse, one
+ * with no host (`localhost:8080` parses with an opaque origin), and one with a
+ * path, query or fragment, which the runtime refuses as a public origin too.
+ */
+export function issuerOrigin(value: string, name = "issuer"): string {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`${name} is not a URL: "${value}"`);
+  }
+  const hasPath = url.pathname.replace(/\/+$/, "") !== "";
+  if (url.origin === "null" || hasPath || url.search || url.hash) {
+    throw new Error(`${name} must be an origin (scheme and host only): "${value}"`);
+  }
+  return url.origin;
+}
+
 export function createConnectionAuth(opts: ConnectionAuthOptions): ConnectionAuth {
+  const issuer = issuerOrigin(opts.issuer);
   const audience = opts.audience ?? CONNECTION_AUDIENCE;
   const now = opts.now ?? Date.now;
   const loadKeySet = keySetSource(opts);
@@ -107,7 +134,7 @@ export function createConnectionAuth(opts: ConnectionAuthOptions): ConnectionAut
       if (!verify(null, jws.signed, key, jws.signature)) {
         throw new ConnectionRefused("bad signature");
       }
-      checkClaims(jws.claims, { issuer: opts.issuer, audience, nowS: now() / 1000 });
+      checkClaims(jws.claims, { issuer, audience, nowS: now() / 1000 });
     },
   };
 }

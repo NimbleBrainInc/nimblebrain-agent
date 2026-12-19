@@ -47,6 +47,15 @@ describe("serve's connection check, from the environment", () => {
     }
   });
 
+  test("refuses an issuer that is not an origin, naming the variable", () => {
+    expect(() =>
+      connectionAuthFrom({
+        NB_AGENT_AUTH_JWKS_URL: "http://r/.well-known/run-keys.json",
+        NB_AGENT_AUTH_ISSUER: "https://r/v1/auth",
+      }),
+    ).toThrow(/NB_AGENT_AUTH_ISSUER must be an origin/);
+  });
+
   test("runs without one only when told to", () => {
     expect(connectionAuthFrom({ NB_AGENT_AUTH: "none" })).toBeNull();
   });
