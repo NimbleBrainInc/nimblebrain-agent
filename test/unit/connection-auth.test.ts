@@ -7,6 +7,7 @@ import {
   CONNECTION_AUDIENCE,
   ConnectionRefused,
   createConnectionAuth,
+  issuerOrigin,
 } from "../../src/serve/connection-auth.ts";
 
 const ISSUER = "https://runtime.example";
@@ -37,14 +38,15 @@ const valid = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-function setUp(initial: ReturnType<typeof keyPair>[]) {
+/** `issuer` null configures none. */
+function setUp(initial: ReturnType<typeof keyPair>[], issuer: string | null = ISSUER) {
   let served = initial;
   let status = 200;
   let fetches = 0;
   let now = NOW_MS;
   const auth = createConnectionAuth({
     jwksUrl: "https://runtime.example/.well-known/run-keys.json",
-    issuer: ISSUER,
+    issuer: issuer ?? undefined,
     now: () => now,
     fetch: (async () => {
       fetches++;
@@ -259,8 +261,116 @@ describe("connection check against a key set file", () => {
 
   test("takes exactly one of a URL and a file", () => {
     expect(() => createConnectionAuth({ issuer: ISSUER })).toThrow(/exactly one/);
+    expect(() => createConnectionAuth({})).toThrow(/exactly one/);
     expect(() =>
       createConnectionAuth({ issuer: ISSUER, jwksUrl: "http://r/keys", jwksFile: "/keys.json" }),
     ).toThrow(/exactly one/);
+  });
+});
+
+describe("with no issuer configured", () => {
+  test.each([
+    ["the runtime's origin", ISSUER],
+    ["another issuer", "https://other.example"],
+    ["no issuer at all", undefined],
+  ])("accepts a credential the key set verifies, naming %s", async (_case, iss) => {
+    const key = keyPair("k1");
+    const { auth } = setUp([key], null);
+    await auth.check(`Bearer ${token(key, valid({ iss }))}`);
+  });
+
+  test.each([
+    [
+      "another audience",
+      (k: ReturnType<typeof keyPair>) => `Bearer ${token(k, valid({ aud: "model-gateway" }))}`,
+      /wrong audience/,
+    ],
+    [
+      "no audience",
+      (k: ReturnType<typeof keyPair>) => `Bearer ${token(k, valid({ aud: undefined }))}`,
+      /wrong audience/,
+    ],
+    [
+      "an expired credential",
+      (k: ReturnType<typeof keyPair>) => `Bearer ${token(k, valid({ exp: NOW_MS / 1000 - 120 }))}`,
+      /expired/,
+    ],
+    [
+      "one issued in the future",
+      (k: ReturnType<typeof keyPair>) => `Bearer ${token(k, valid({ iat: NOW_MS / 1000 + 600 }))}`,
+      /issued in the future/,
+    ],
+    [
+      "a signature by another key",
+      () => `Bearer ${token(keyPair("k1"), valid())}`,
+      /bad signature/,
+    ],
+    ["a key the set does not hold", () => `Bearer ${token(keyPair("k9"), valid())}`, /unknown key/],
+  ])("still refuses %s", async (_case, authorization, reason) => {
+    const key = keyPair("k1");
+    const { auth } = setUp([key], null);
+    await expect(auth.check(authorization(key))).rejects.toThrow(reason);
+  });
+
+  test("says which checks it runs", () => {
+    expect(setUp([], null).auth.summary).toBe(
+      "key set at https://runtime.example, audience acp-worker, issuer not checked",
+    );
+    expect(setUp([], "https://RUNTIME.example/").auth.summary).toBe(
+      "key set at https://runtime.example, audience acp-worker, issuer https://runtime.example",
+    );
+    expect(createConnectionAuth({ jwksFile: "/keys/run-keys.json" }).summary).toBe(
+      "key set file /keys/run-keys.json, audience acp-worker, issuer not checked",
+    );
+  });
+
+  test("never logs a credential carried in the key-set URL", () => {
+    const { summary } = createConnectionAuth({
+      jwksUrl:
+        "https://user:pw-secret@runtime.example/keys/path-secret.json?access_token=q-secret#f-secret",
+    });
+    expect(summary).toStartWith("key set at https://runtime.example,");
+    expect(summary).not.toMatch(/secret/);
+  });
+});
+
+describe("the configured issuer", () => {
+  test.each([
+    "https://RUNTIME.example/",
+    "HTTPS://runtime.example:443",
+    " https://runtime.example// ",
+    "https://runtime.example/?#",
+  ])("%p matches a credential the runtime issues as its origin", async (configured) => {
+    const key = keyPair("k1");
+    const { auth } = setUp([key], configured);
+    await auth.check(`Bearer ${token(key, valid({ iss: ISSUER }))}`);
+  });
+
+  test("is compared as the runtime writes it: a claim in another spelling is refused", async () => {
+    const key = keyPair("k1");
+    const { auth } = setUp([key], "https://RUNTIME.example/");
+    await expect(
+      auth.check(`Bearer ${token(key, valid({ iss: "https://RUNTIME.example/" }))}`),
+    ).rejects.toThrow(/wrong issuer/);
+  });
+
+  test("normalizes as the runtime does", () => {
+    expect(issuerOrigin("https://NB.example.com/")).toBe("https://nb.example.com");
+    expect(issuerOrigin("http://localhost:80")).toBe("http://localhost");
+    expect(issuerOrigin("https://localhost:27247/")).toBe("https://localhost:27247");
+    expect(issuerOrigin("https://bücher.example")).toBe("https://xn--bcher-kva.example");
+  });
+
+  test.each([
+    ["runtime.example", /not a URL/],
+    ["localhost:8080", /must be an origin/],
+    ["file:///run-keys.json", /must be an origin/],
+    ["https://runtime.example/v1", /must be an origin/],
+    ["https://runtime.example/?a=1", /must be an origin/],
+    ["https://runtime.example/#x", /must be an origin/],
+  ])("refuses %p when the worker starts", (configured, message) => {
+    expect(() => createConnectionAuth({ jwksUrl: "http://r/keys", issuer: configured })).toThrow(
+      message,
+    );
   });
 });

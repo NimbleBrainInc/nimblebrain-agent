@@ -31,7 +31,12 @@
  *   NB_AGENT_MAX_SESSIONS       most sessions held at once (a positive integer); unset, no cap
  *   NB_AGENT_AUTH_JWKS_URL      the runtime's public key set, which connection credentials verify against
  *   NB_AGENT_AUTH_JWKS_FILE     or a file holding that key set (exactly one of the two)
- *   NB_AGENT_AUTH_ISSUER        the issuer those credentials name (the runtime's public origin)
+ *   NB_AGENT_AUTH_ISSUER        optional: the issuer those credentials must name (the runtime's
+ *                               public origin). The key set already says who signed, since only
+ *                               the runtime holds its private half, and the audience (acp-worker)
+ *                               separates connection credentials from the key's other tokens; the
+ *                               issuer adds defense in depth where a key set might serve several
+ *                               issuers. A single runtime's key set needs none.
  *   NB_AGENT_AUTH=none          no connection check; refused unless NB_AGENT_HOST is loopback
  */
 
@@ -44,7 +49,11 @@ import { DEFAULT_MAX_INPUT_TOKENS, DEFAULT_MAX_ITERATIONS, MAX_ITERATIONS } from
 import { createModelResolver } from "./model/resolve.ts";
 import { log } from "./observability/log.ts";
 import { resolveMaxOutputTokens } from "./runtime/resolve-max-output-tokens.ts";
-import { type ConnectionAuth, createConnectionAuth } from "./serve/connection-auth.ts";
+import {
+  type ConnectionAuth,
+  createConnectionAuth,
+  issuerOrigin,
+} from "./serve/connection-auth.ts";
 import { serveHttp } from "./serve/http.ts";
 
 const DEFAULT_MODEL = "anthropic:claude-sonnet-4-6";
@@ -103,22 +112,26 @@ export function connectionAuthFrom(env: Env): ConnectionAuth | null {
   if (env.NB_AGENT_AUTH === "none") return null;
   const jwksUrl = env.NB_AGENT_AUTH_JWKS_URL || undefined;
   const jwksFile = env.NB_AGENT_AUTH_JWKS_FILE || undefined;
-  const issuer = env.NB_AGENT_AUTH_ISSUER;
+  const issuer = env.NB_AGENT_AUTH_ISSUER || undefined;
   if (jwksUrl && jwksFile) {
     throw new Error(
       "serve takes one of NB_AGENT_AUTH_JWKS_URL and NB_AGENT_AUTH_JWKS_FILE, not both",
     );
   }
-  if (!(jwksUrl || jwksFile) || !issuer) {
+  if (!(jwksUrl || jwksFile)) {
     throw new Error(
-      "serve needs NB_AGENT_AUTH_JWKS_URL (or NB_AGENT_AUTH_JWKS_FILE) and NB_AGENT_AUTH_ISSUER (or NB_AGENT_AUTH=none on loopback)",
+      "serve needs NB_AGENT_AUTH_JWKS_URL or NB_AGENT_AUTH_JWKS_FILE (or NB_AGENT_AUTH=none on loopback)",
     );
   }
   // A file path is checked at start, so a wrong path fails the start rather than every request.
   if (jwksFile && !existsSync(jwksFile)) {
     throw new Error(`NB_AGENT_AUTH_JWKS_FILE ${jwksFile} does not exist`);
   }
-  return createConnectionAuth({ jwksUrl, jwksFile, issuer });
+  return createConnectionAuth({
+    jwksUrl,
+    jwksFile,
+    issuer: issuer === undefined ? undefined : issuerOrigin(issuer, "NB_AGENT_AUTH_ISSUER"),
+  });
 }
 
 /** The worker's session cap, from the environment: none when unset. */
@@ -129,12 +142,14 @@ export function maxSessionsFrom(env: Env): { maxSessions?: number } {
 
 /** Serve over HTTP until SIGTERM or SIGINT, then drain. */
 export async function serveWorker(env: Env = process.env): Promise<void> {
+  const auth = connectionAuthFrom(env);
+  log.info(`[serve] connection auth: ${auth ? auth.summary : "none (loopback only)"}`);
   const worker = await serveHttp(
     { resolveModel: createModelResolver(env), defaults: defaultsFrom(env), env },
     {
       hostname: env.NB_AGENT_HOST || "127.0.0.1",
       port: intFrom(env, "NB_AGENT_PORT") ?? DEFAULT_PORT,
-      auth: connectionAuthFrom(env),
+      auth,
       drainMs: intFrom(env, "NB_AGENT_DRAIN_MS") ?? DEFAULT_DRAIN_MS,
       ...maxSessionsFrom(env),
     },
