@@ -45,7 +45,7 @@ connections and sessions in one process, each connection with an agent of its ow
 
 ```bash
 NB_AGENT_HOST=0.0.0.0 NB_AGENT_AUTH_JWKS_URL=http://runtime:27247/.well-known/run-keys.json \
-  NB_AGENT_AUTH_ISSUER=https://runtime.example bun src/cli.ts serve
+  bun src/cli.ts serve
 ```
 
 | Variable | Meaning | Default |
@@ -53,18 +53,25 @@ NB_AGENT_HOST=0.0.0.0 NB_AGENT_AUTH_JWKS_URL=http://runtime:27247/.well-known/ru
 | `NB_AGENT_HOST`, `NB_AGENT_PORT` | Address to serve on | `127.0.0.1`, `8080` |
 | `NB_AGENT_AUTH_JWKS_URL` | The runtime's public key set | this or `NB_AGENT_AUTH_JWKS_FILE` |
 | `NB_AGENT_AUTH_JWKS_FILE` | A file holding that key set (`{"keys":[…]}`, the same shape) | this or `NB_AGENT_AUTH_JWKS_URL` |
-| `NB_AGENT_AUTH_ISSUER` | The issuer the runtime's credentials name: its public origin, compared as an origin (case, a default port and a trailing slash do not matter; a path does not start) | required |
+| `NB_AGENT_AUTH_ISSUER` | The issuer the runtime's credentials must name: its public origin, compared as an origin (case, a default port and a trailing slash do not matter; a path does not start) | not checked |
 | `NB_AGENT_AUTH=none` | No connection check; refused unless the host is loopback | |
 | `NB_AGENT_DRAIN_MS` | Longest a drain waits for the turns in flight | 900000 |
 | `NB_AGENT_MAX_SESSIONS` | Most sessions the worker holds at once (a positive integer) | no cap |
 
 - **Connection check.** Every request carries `Authorization: Bearer <credential>`, a JWS the
-  runtime signs with its run key (EdDSA): issuer `NB_AGENT_AUTH_ISSUER`, audience `acp-worker`, in
-  date. The worker verifies it against the key set, rereading it (at most every 30 seconds) for a
+  runtime signs with its run key (EdDSA): audience `acp-worker`, in date, and issuer
+  `NB_AGENT_AUTH_ISSUER` when that is set. The worker verifies it against the key set, rereading it (at most every 30 seconds) for a
   key id it does not know and once the set is five minutes old, so a key rotation needs no
   restart. The key set comes from exactly one of the URL and the file; the worker refuses to start
   with both or neither. The file is reread by path, so a Kubernetes Secret mounted as a volume
-  rotates keys when the Secret changes. Anything else is a 401.
+  rotates keys when the Secret changes. Anything else is a 401. At start the worker logs the checks
+  it runs: `connection auth: key set <url>, audience acp-worker, issuer <origin>` (or `not
+  checked`).
+- **Why the issuer is optional.** Only the runtime holds the private half of its key set, so a
+  credential that verifies against it was signed by that runtime; the audience separates connection
+  credentials from the other tokens the same key signs. A worker that reads one runtime's key set
+  needs no issuer. Set `NB_AGENT_AUTH_ISSUER` as defense in depth where one key set might serve
+  several issuers.
 - **Session cap.** With `NB_AGENT_MAX_SESSIONS`, the worker holds at most that many sessions. A
   session holds its place from `session/new` until it closes or its connection does; a new
   connection takes its place at `initialize`, so connections that arrive together cannot pass the
@@ -91,7 +98,7 @@ pushes `nimblebrain/nimblebrain-agent:<short-sha>` to ECR; a `v*` tag promotes t
 ```bash
 docker build -t nimblebrain-agent .
 docker run -p 8080:8080 -v ./keys:/keys:ro -e NB_AGENT_AUTH_JWKS_FILE=/keys/run-keys.json \
-  -e NB_AGENT_AUTH_ISSUER=https://runtime.example -e ANTHROPIC_API_KEY=… nimblebrain-agent
+  -e ANTHROPIC_API_KEY=… nimblebrain-agent
 ```
 
 ## What nimblebrain-agent does

@@ -5,8 +5,16 @@
  * The credential is a compact JWS (`alg: EdDSA`, Ed25519) the runtime signs
  * with its run key. The worker holds no secret to check it with: it reads the
  * runtime's public key set from a URL or a file it is configured with, and
- * verifies the issuer, the audience (`acp-worker`, which no other credential
- * the runtime mints carries), and the expiry. A key it does not know, or a key
+ * verifies the signature against it, the audience (`acp-worker`, which no other
+ * credential the runtime mints carries), and the expiry.
+ *
+ * Only the runtime holds the private half of its key set, so a signature that
+ * verifies already says who signed; the audience is what separates a connection
+ * credential from the same key's other tokens. The issuer check is optional: it
+ * adds defense in depth where one key set might serve several issuers, and a
+ * worker that reads a single runtime's key set needs none.
+ *
+ * A key it does not know, or a key
  * set older than its maximum age, sends it back to the key set, at most once
  * per refresh interval whether the read succeeds or fails: a rotation is picked
  * up, a key removed from the set stops verifying within the maximum age, and a
@@ -41,8 +49,10 @@ export interface ConnectionAuthOptions {
   /**
    * The issuer the runtime names itself as: its public origin. Compared as an
    * origin ({@link issuerOrigin}), so any spelling of the runtime's origin matches.
+   * Optional: unset, `iss` is not checked, and the key set and audience alone
+   * decide.
    */
-  issuer: string;
+  issuer?: string;
   audience?: string;
   fetch?: typeof globalThis.fetch;
   now?: () => number;
@@ -54,6 +64,8 @@ export class ConnectionRefused extends Error {}
 export interface ConnectionAuth {
   /** Accept the request's `Authorization: Bearer` credential, or throw {@link ConnectionRefused}. */
   check(authorization: string | null): Promise<void>;
+  /** The checks this runs, for the startup log: the key set's source, the audience, the issuer. */
+  readonly summary: string;
 }
 
 interface Jwk {
@@ -87,7 +99,7 @@ export function issuerOrigin(value: string, name = "issuer"): string {
 }
 
 export function createConnectionAuth(opts: ConnectionAuthOptions): ConnectionAuth {
-  const issuer = issuerOrigin(opts.issuer);
+  const issuer = opts.issuer === undefined ? undefined : issuerOrigin(opts.issuer);
   const audience = opts.audience ?? CONNECTION_AUDIENCE;
   const now = opts.now ?? Date.now;
   const loadKeySet = keySetSource(opts);
@@ -127,7 +139,9 @@ export function createConnectionAuth(opts: ConnectionAuthOptions): ConnectionAut
     return fetched;
   };
 
+  const keySet = opts.jwksUrl ? `key set ${opts.jwksUrl}` : `key set file ${opts.jwksFile}`;
   return {
+    summary: `${keySet}, audience ${audience}, issuer ${issuer ?? "not checked"}`,
     async check(authorization) {
       const jws = parseJws(authorization);
       const key = await keyFor(jws.kid);
@@ -200,12 +214,14 @@ function parseJws(authorization: string | null): Jws {
   };
 }
 
-/** The claims of a verified credential: this runtime, this audience, in date. */
+/** The claims of a verified credential: this audience, in date, and this issuer when one is set. */
 function checkClaims(
   claims: Claims,
-  expect: { issuer: string; audience: string; nowS: number },
+  expect: { issuer: string | undefined; audience: string; nowS: number },
 ): void {
-  if (claims.iss !== expect.issuer) throw new ConnectionRefused("wrong issuer");
+  if (expect.issuer !== undefined && claims.iss !== expect.issuer) {
+    throw new ConnectionRefused("wrong issuer");
+  }
   const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
   if (!audiences.includes(expect.audience)) throw new ConnectionRefused("wrong audience");
   if (typeof claims.exp !== "number" || claims.exp + LEEWAY_S <= expect.nowS) {
