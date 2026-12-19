@@ -65,8 +65,8 @@ NB_AGENT_HOST=0.0.0.0 NB_AGENT_AUTH_JWKS_URL=http://runtime:27247/.well-known/ru
   restart. The key set comes from exactly one of the URL and the file; the worker refuses to start
   with both or neither. The file is reread by path, so a Kubernetes Secret mounted as a volume
   rotates keys when the Secret changes. Anything else is a 401. At start the worker logs the checks
-  it runs: `connection auth: key set <url>, audience acp-worker, issuer <origin>` (or `not
-  checked`).
+  it runs: `connection auth: key set at <origin>, audience acp-worker, issuer <origin>` (or `not
+  checked`). Only the key set URL's origin is logged, since its path or query may carry a credential.
 - **Why the issuer is optional.** Only the runtime holds the private half of its key set, so a
   credential that verifies against it was signed by that runtime; the audience separates connection
   credentials from the other tokens the same key signs. A worker that reads one runtime's key set

@@ -64,7 +64,7 @@ export class ConnectionRefused extends Error {}
 export interface ConnectionAuth {
   /** Accept the request's `Authorization: Bearer` credential, or throw {@link ConnectionRefused}. */
   check(authorization: string | null): Promise<void>;
-  /** The checks this runs, for the startup log: the key set's source, the audience, the issuer. */
+  /** The checks this runs, for the startup log: the key set's source (a URL's origin only), the audience, the issuer. */
   readonly summary: string;
 }
 
@@ -139,7 +139,9 @@ export function createConnectionAuth(opts: ConnectionAuthOptions): ConnectionAut
     return fetched;
   };
 
-  const keySet = opts.jwksUrl ? `key set ${opts.jwksUrl}` : `key set file ${opts.jwksFile}`;
+  const keySet = opts.jwksUrl
+    ? `key set at ${urlOrigin(opts.jwksUrl)}`
+    : `key set file ${opts.jwksFile}`;
   return {
     summary: `${keySet}, audience ${audience}, issuer ${issuer ?? "not checked"}`,
     async check(authorization) {
@@ -151,6 +153,18 @@ export function createConnectionAuth(opts: ConnectionAuthOptions): ConnectionAut
       checkClaims(jws.claims, { issuer, audience, nowS: now() / 1000 });
     },
   };
+}
+
+/**
+ * A key-set URL for the log: its origin only, since its userinfo, path or query
+ * may carry a credential, and a credential is never logged.
+ */
+function urlOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "an unparseable URL";
+  }
 }
 
 /** Where the key set is read from: the one of `jwksUrl` and `jwksFile` that is set. */

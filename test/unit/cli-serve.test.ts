@@ -17,7 +17,7 @@ describe("serve's connection check, from the environment", () => {
         NB_AGENT_AUTH_JWKS_URL: "http://r/.well-known/run-keys.json",
         NB_AGENT_AUTH_ISSUER: "https://r/",
       })?.summary,
-    ).toBe("key set http://r/.well-known/run-keys.json, audience acp-worker, issuer https://r");
+    ).toBe("key set at http://r, audience acp-worker, issuer https://r");
   });
 
   test("checks no issuer when none is set", () => {
@@ -27,7 +27,7 @@ describe("serve's connection check, from the environment", () => {
           NB_AGENT_AUTH_JWKS_URL: "http://r/.well-known/run-keys.json",
           NB_AGENT_AUTH_ISSUER: issuer,
         })?.summary,
-      ).toBe("key set http://r/.well-known/run-keys.json, audience acp-worker, issuer not checked");
+      ).toBe("key set at http://r, audience acp-worker, issuer not checked");
     }
   });
 

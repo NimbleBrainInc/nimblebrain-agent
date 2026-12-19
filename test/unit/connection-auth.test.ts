@@ -314,14 +314,23 @@ describe("with no issuer configured", () => {
 
   test("says which checks it runs", () => {
     expect(setUp([], null).auth.summary).toBe(
-      "key set https://runtime.example/.well-known/run-keys.json, audience acp-worker, issuer not checked",
+      "key set at https://runtime.example, audience acp-worker, issuer not checked",
     );
     expect(setUp([], "https://RUNTIME.example/").auth.summary).toBe(
-      "key set https://runtime.example/.well-known/run-keys.json, audience acp-worker, issuer https://runtime.example",
+      "key set at https://runtime.example, audience acp-worker, issuer https://runtime.example",
     );
     expect(createConnectionAuth({ jwksFile: "/keys/run-keys.json" }).summary).toBe(
       "key set file /keys/run-keys.json, audience acp-worker, issuer not checked",
     );
+  });
+
+  test("never logs a credential carried in the key-set URL", () => {
+    const { summary } = createConnectionAuth({
+      jwksUrl:
+        "https://user:pw-secret@runtime.example/keys/path-secret.json?access_token=q-secret#f-secret",
+    });
+    expect(summary).toStartWith("key set at https://runtime.example,");
+    expect(summary).not.toMatch(/secret/);
   });
 });
 
