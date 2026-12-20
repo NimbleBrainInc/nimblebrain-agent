@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, jest, test } from "bun:test";
 import { InMemoryTransport, Server } from "@modelcontextprotocol/server";
-import { connectMcpToolRouter, type McpToolRouter } from "../../src/acp/mcp-tool-router.ts";
+import {
+  connectMcpToolRouter,
+  type McpToolRouter,
+  TOOL_CALL_TIMEOUT_MS,
+} from "../../src/acp/mcp-tool-router.ts";
 import { AgentEngine } from "../../src/engine/engine.ts";
 import { MODEL_MESSAGE_ID_META_KEY, TOOL_CALL_ID_META_KEY } from "../../src/engine/types.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
@@ -12,6 +16,7 @@ interface Received {
 
 let router: McpToolRouter | undefined;
 afterEach(async () => {
+  jest.useRealTimers();
   await router?.close();
   router = undefined;
 });
@@ -136,5 +141,106 @@ describe("the tool-call id on tools/call", () => {
 
   test("is the documented key", () => {
     expect(TOOL_CALL_ID_META_KEY).toBe("ai.nimblebrain/tool-call-id");
+  });
+});
+
+/**
+ * An MCP server whose one tool answers after `runsMs`, sending a progress
+ * notification every `progressEveryMs` when the call asked for progress.
+ */
+async function slowServer(runsMs: number, progressEveryMs?: number) {
+  const progressTokens: unknown[] = [];
+  const mcp = new Server({ name: "slow", version: "1" }, { capabilities: { tools: {} } });
+  mcp.setRequestHandler("tools/list", () => ({
+    tools: [{ name: "slow", inputSchema: { type: "object" } }],
+  }));
+  mcp.setRequestHandler("tools/call", async (_request, ctx) => {
+    const progressToken = ctx.mcpReq._meta?.progressToken;
+    progressTokens.push(progressToken);
+    let elapsed = 0;
+    const step = progressEveryMs ?? runsMs;
+    while (elapsed < runsMs) {
+      await new Promise((resolve) => setTimeout(resolve, step));
+      elapsed += step;
+      if (progressEveryMs !== undefined && progressToken !== undefined && elapsed < runsMs) {
+        await ctx.mcpReq.notify({
+          method: "notifications/progress",
+          params: { progressToken, progress: elapsed, total: runsMs },
+        });
+      }
+    }
+    return { content: [{ type: "text", text: "slow: answered" }] };
+  });
+  const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverSide);
+  return { progressTokens, reachable: { name: "slow", transport: () => clientSide } };
+}
+
+/** Let the in-memory transport's message hops run between timer advances. */
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+/** Advance fake time by `ms` in one-minute steps, settling after each, until `done`. */
+async function advance(ms: number, done: () => boolean) {
+  const step = 60_000;
+  for (let t = 0; t < ms && !done(); t += step) {
+    jest.advanceTimersByTime(Math.min(step, ms - t));
+    await settle();
+  }
+}
+
+/** Start a call under fake timers; `outcome()` is its result or error once it settles. */
+async function startSlowCall(r: McpToolRouter) {
+  jest.useFakeTimers();
+  let outcome: { ok: true; text: string } | { ok: false; error: string } | undefined;
+  r.execute(call("slow")).then(
+    (result) => {
+      const [first] = result.content;
+      outcome = { ok: true, text: first?.type === "text" ? first.text : "" };
+    },
+    (err: unknown) => {
+      outcome = { ok: false, error: String(err) };
+    },
+  );
+  await settle();
+  return () => outcome;
+}
+
+describe("a tool call's timeout", () => {
+  test("outlasts the MCP SDK's 60-second request default", async () => {
+    const slow = await slowServer(5 * 60_000);
+    router = await connectMcpToolRouter([slow.reachable]);
+    const outcome = await startSlowCall(router);
+
+    await advance(61_000, () => outcome() !== undefined);
+    expect(outcome()).toBeUndefined();
+
+    await advance(5 * 60_000, () => outcome() !== undefined);
+    expect(outcome()).toEqual({ ok: true, text: "slow: answered" });
+  });
+
+  test("ends a call that goes silent for the whole timeout", async () => {
+    const slow = await slowServer(TOOL_CALL_TIMEOUT_MS + 10 * 60_000);
+    router = await connectMcpToolRouter([slow.reachable]);
+    const outcome = await startSlowCall(router);
+
+    await advance(TOOL_CALL_TIMEOUT_MS - 60_000, () => outcome() !== undefined);
+    expect(outcome()).toBeUndefined();
+
+    await advance(2 * 60_000, () => outcome() !== undefined);
+    expect(outcome()?.ok).toBe(false);
+  });
+
+  test("restarts on each progress notification, so a call reporting progress runs past it", async () => {
+    // Progress every 10 minutes, for twice the timeout: no gap reaches it.
+    const slow = await slowServer(2 * TOOL_CALL_TIMEOUT_MS, 10 * 60_000);
+    router = await connectMcpToolRouter([slow.reachable]);
+    const outcome = await startSlowCall(router);
+
+    await advance(2 * TOOL_CALL_TIMEOUT_MS + 60_000, () => outcome() !== undefined);
+    expect(slow.progressTokens).toHaveLength(1);
+    expect(slow.progressTokens[0]).toBeDefined();
+    expect(outcome()).toEqual({ ok: true, text: "slow: answered" });
   });
 });

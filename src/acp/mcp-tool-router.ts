@@ -37,6 +37,21 @@ export interface McpToolRouter extends ToolRouter {
   close(): Promise<void>;
 }
 
+/**
+ * How long a tool call may go without an answer or a progress notification
+ * before the agent gives up on it: 30 minutes, longer than a turn should
+ * last. The agent is told no turn deadline; the host ends a turn by cancelling it
+ * (`session/cancel`), and that aborts the call in flight through the turn's
+ * signal. This bound only stops a call to a server that went silent from
+ * holding a turn no one cancels.
+ *
+ * It replaces the MCP SDK's 60-second request default, under which a tool that
+ * runs longer failed here while it kept running on the server, and a retry
+ * could repeat its side effects. Each progress notification restarts it, so a
+ * call that reports progress runs until it answers or the turn is cancelled.
+ */
+export const TOOL_CALL_TIMEOUT_MS = 30 * 60_000;
+
 export async function connectMcpToolRouter(servers: ReachableMcpServer[]): Promise<McpToolRouter> {
   const connections: { client: Client; tools: ToolSchema[] }[] = [];
   const owner = new Map<string, Client>();
@@ -87,7 +102,14 @@ export async function connectMcpToolRouter(servers: ReachableMcpServer[]): Promi
           arguments: call.input,
           ...(call._meta ? { _meta: call._meta } : {}),
         },
-        signal ? { signal } : undefined,
+        {
+          timeout: TOOL_CALL_TIMEOUT_MS,
+          // The SDK asks the server for progress, and restarts the timeout on
+          // it, only for a call that takes progress: the handler is what asks.
+          onprogress: () => {},
+          resetTimeoutOnProgress: true,
+          ...(signal ? { signal } : {}),
+        },
       );
       return {
         content: (result.content ?? []) as ContentBlock[],
