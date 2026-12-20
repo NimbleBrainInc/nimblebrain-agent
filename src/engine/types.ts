@@ -534,9 +534,9 @@ export interface EngineConfig {
    * first matching tool call — never into the cached system prefix. The engine
    * matches each candidate's `toolAffinity` globs against the called tool name;
    * on the first match (per conversation, deduped via history inspection) it
-   * emits `connector.skill.injected` and appends the body to the live history
-   * after that iteration's tool results; the reconstructor rebuilds it in the
-   * same position. Empty / absent = the feature is off for this run.
+   * emits `connector.skill.injected` and carries the body in that iteration's
+   * tool results, after the text of the call it held, else of the last result.
+   * Empty / absent = the feature is off for this run.
    */
   connectorSkillCandidates?: ConnectorSkillCandidate[];
   /**

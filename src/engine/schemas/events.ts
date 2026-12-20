@@ -132,8 +132,8 @@ export type ToolPromotionChangedPayload = Static<typeof ToolPromotionChangedPayl
 /**
  * `connector.skill.injected` — a curated connector overlay surfaced into
  * the conversation history for the first time, triggered by a matching
- * connector tool call. The reconstructor turns this into a synthetic
- * message; the body is wrapped in `<connector-skill>` containment at that point.
+ * connector tool call. The body rides that iteration's tool results (the
+ * held call's, else the last), wrapped in `<connector-skill>` containment.
  */
 export const ConnectorSkillInjectedPayload = Type.Object({
   /** Engine-attached run id for debug/correlation. */
@@ -405,13 +405,13 @@ export interface EngineEventPayloads {
   "skills.loaded": SkillsLoadedPayload & { runId: string };
   /**
    * A curated connector-skill overlay was surfaced into the conversation for
-   * the first time, triggered by a matching connector tool call. The
-   * reconstructor turns this into a synthetic message carrying the skill
-   * body, placed after the tool results of the iteration that triggered it, so
-   * the guidance rides the cached, append-only history and is in context for
-   * the model's next action instead of re-entering the system prefix. Emitted
-   * at most once per (conversation, skill). Payload: { runId, toolName,
-   * skillName, skillBody, scope }.
+   * the first time, triggered by a matching connector tool call. The skill
+   * body rides the tool results of the iteration that triggered it (the held
+   * call's, else the last), so the guidance rides the cached, append-only
+   * history and is in context for the model's next action instead of
+   * re-entering the system prefix. Emitted at most once per (conversation,
+   * skill). Payload: { runId, toolName, skillName, skillBody, scope,
+   * heldToolCallId? }.
    */
   "connector.skill.injected": ConnectorSkillInjectedPayload;
   /**

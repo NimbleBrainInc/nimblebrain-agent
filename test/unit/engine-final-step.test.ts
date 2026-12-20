@@ -1,11 +1,17 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it } from "bun:test";
 import type { LanguageModelV4Message, LanguageModelV4Prompt } from "@ai-sdk/provider";
 import { StaticToolRouter } from "../../src/adapters/static-router.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import { AgentEngine } from "../../src/engine/engine.ts";
 import type { EngineConfig, ToolResult, ToolSchema } from "../../src/engine/types.ts";
-import { createModelResolver, PROVIDERS } from "../../src/model/resolve.ts";
+import { PROVIDERS } from "../../src/model/resolve.ts";
 import { createMockModel, type MockModelResponse } from "../helpers/mock-model.ts";
+import {
+  isToolResultCarrier,
+  itemsOf,
+  useProviderWire,
+  wireUserAfterTool,
+} from "../helpers/provider-wire.ts";
 
 // On a run's final step the engine reminds the model to answer without more
 // tools. Where the reminder goes must be a message order every provider takes:
@@ -190,73 +196,65 @@ describe("the final-step reminder", () => {
   });
 });
 
-// Every provider family, on its own adapter: the reminder lands where that
-// provider's API takes it. The adapters are pointed at a stand-in server that
-// keeps each request body and refuses it.
-describe("the final-step reminder on every provider's wire", () => {
-  let server: ReturnType<typeof Bun.serve>;
-  let lastBody: Record<string, unknown> = {};
-  beforeAll(() => {
-    server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req) {
-        lastBody = (await req.json()) as Record<string, unknown>;
-        return Response.json({ error: { message: "kept" } }, { status: 400 });
+/** A provider's context-overflow refusal, as the engine recognizes it. */
+const overflow = () =>
+  Object.assign(new Error("prompt is too long: 210000 tokens > 200000 maximum"), { status: 400 });
+
+/**
+ * A 2-step run whose final call overflows once and is retried. Answers every
+ * prompt sent: the first step, the overflowed final call, and its retry.
+ */
+function captureOverflowRetry(): Promise<LanguageModelV4Prompt[]> {
+  return capture({
+    respond: (n) => {
+      if (n === 2) throw overflow();
+      return alwaysCallsTools(2)(n);
+    },
+    config: { maxIterations: 2, hooks: { transformContext: (messages) => messages } },
+  });
+}
+
+describe("the final-step reminder on an overflow retry", () => {
+  it("is in the retried prompt, in the last tool result", async () => {
+    const prompts = await captureOverflowRetry();
+    expect(prompts).toHaveLength(3);
+    const [, overflowed, retried] = prompts;
+    expect(JSON.stringify(overflowed)).toContain(REMINDER);
+    const last = retried?.at(-1);
+    expect(last?.role).toBe("tool");
+    expect(toolResultValues(last).at(-1)?.startsWith(`ok\n\n${REMINDER}`)).toBe(true);
+    expect(JSON.stringify(retried?.slice(0, -1))).not.toContain("final step");
+    expect(userAfterTool(retried ?? [])).toBe(-1);
+  });
+
+  it("is not added to a retried step that is not final", async () => {
+    let overflowed = false;
+    const prompts = await capture({
+      respond: () => {
+        if (overflowed) return answers();
+        overflowed = true;
+        throw overflow();
       },
+      config: { maxIterations: 5, hooks: { transformContext: (messages) => messages } },
     });
+    expect(prompts).toHaveLength(2);
+    expect(JSON.stringify(prompts)).not.toContain("final step");
   });
-  afterAll(async () => {
-    await server.stop(true);
-  });
+});
 
-  /** The request body `provider`'s adapter sends for `prompt`. */
-  async function wireBody(provider: string, prompt: LanguageModelV4Prompt) {
-    lastBody = {};
-    const route = { baseUrl: `http://127.0.0.1:${server.port}/v1`, headers: {} };
-    const model = createModelResolver({})(`${provider}:m`, { providers: { [provider]: route } });
-    try {
-      const { stream } = await model.doStream({ prompt });
-      for await (const _ of stream) {
-        // drained
-      }
-    } catch {
-      // The stand-in refuses every call; only the body it kept matters.
-    }
-    return lastBody;
-  }
-
-  type Item = Record<string, unknown>;
-  /** The provider's message list: `input` (Responses), `contents` (Gemini), else `messages`. */
-  const itemsOf = (body: Record<string, unknown>): Item[] =>
-    (body.input ?? body.contents ?? body.messages ?? []) as Item[];
-
-  /** Whether `item` is the provider's carrier of tool results, and nothing else. */
-  function isToolResultCarrier(provider: string, item: Item | undefined): boolean {
-    if (!item) return false;
-    switch (provider) {
-      case "anthropic":
-        return (
-          item.role === "user" &&
-          (item.content as Item[]).every((part) => part.type === "tool_result")
-        );
-      case "openai":
-        return item.type === "function_call_output";
-      case "google":
-        return (
-          item.role === "user" && (item.parts as Item[]).every((part) => "functionResponse" in part)
-        );
-      default:
-        return item.role === "tool";
-    }
-  }
+// Every provider family, on its own adapter: the reminder lands where that
+// provider's API takes it.
+describe("the final-step reminder on every provider's wire", () => {
+  const wireBody = useProviderWire();
 
   let afterTools: LanguageModelV4Prompt;
   let firstStep: LanguageModelV4Prompt;
+  let retried: LanguageModelV4Prompt;
   beforeAll(async () => {
     afterTools =
       (await capture({ respond: alwaysCallsTools(), config: { maxIterations: 2 } }))[1] ?? [];
     firstStep = (await capture({ respond: answers, config: { maxIterations: 1 } }))[0] ?? [];
+    retried = (await captureOverflowRetry())[2] ?? [];
   });
 
   it.each([...PROVIDERS])("%s: after tools, inside the last tool result", async (provider) => {
@@ -267,8 +265,20 @@ describe("the final-step reminder on every provider's wire", () => {
     expect(JSON.stringify(last)).toContain("This is your final step.");
     expect(JSON.stringify(items.slice(0, -1))).not.toContain("final step");
     // Chat Completions: no user message directly after a tool message.
-    expect(items.findIndex((m, i) => m.role === "user" && items[i - 1]?.role === "tool")).toBe(-1);
+    expect(wireUserAfterTool(items)).toBe(-1);
   });
+
+  it.each([...PROVIDERS])(
+    "%s: on an overflow retry of the final step, inside the last tool result",
+    async (provider) => {
+      const items = itemsOf(await wireBody(provider, retried));
+      const last = items.at(-1);
+      expect(isToolResultCarrier(provider, last)).toBe(true);
+      expect(JSON.stringify(last)).toContain("This is your final step.");
+      expect(JSON.stringify(items.slice(0, -1))).not.toContain("final step");
+      expect(wireUserAfterTool(items)).toBe(-1);
+    },
+  );
 
   it.each([...PROVIDERS])("%s: on a first step, in the one user message", async (provider) => {
     const items = itemsOf(await wireBody(provider, firstStep));

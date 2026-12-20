@@ -1,5 +1,9 @@
-import { describe, expect, it } from "bun:test";
-import type { LanguageModelV4CallOptions, LanguageModelV4Prompt } from "@ai-sdk/provider";
+import { beforeAll, describe, expect, it } from "bun:test";
+import type {
+  LanguageModelV4CallOptions,
+  LanguageModelV4Message,
+  LanguageModelV4Prompt,
+} from "@ai-sdk/provider";
 import { StaticToolRouter } from "../../src/adapters/static-router.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import { AgentEngine } from "../../src/engine/engine.ts";
@@ -13,8 +17,15 @@ import type {
   ToolSchema,
 } from "../../src/engine/types.ts";
 import { SKILL_GUIDANCE_PENDING } from "../../src/engine/types.ts";
+import { PROVIDERS } from "../../src/model/resolve.ts";
 import { MAX_SKILL_BODY_CHARS } from "../../src/skills/truncate.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
+import {
+  isToolResultCarrier,
+  itemsOf,
+  useProviderWire,
+  wireUserAfterTool,
+} from "../helpers/provider-wire.ts";
 
 const config: EngineConfig = {
   model: "mock",
@@ -119,11 +130,12 @@ describe("engine: a bound skill reaches the model before its tool's first call r
     const result = await r.result;
 
     expect(r.executed).toEqual(["c2"]);
+    // The guidance rides the held call's own result, after its text.
     const second = texts(r.prompts[1] ?? []);
-    const heldAt = second.findIndex((t) => t.startsWith("Not run: outreach__draft_email"));
-    const guidanceAt = second.findIndex((t) => t.includes("DRAFTING RULES"));
-    expect(heldAt).toBeGreaterThan(-1);
-    expect(guidanceAt).toBeGreaterThan(heldAt);
+    const heldText = second.find((t) => t.startsWith("Not run: outreach__draft_email"));
+    expect(heldText).toBeDefined();
+    expect(heldText?.indexOf("DRAFTING RULES")).toBeGreaterThan(0);
+    expect(second.filter((t) => t.includes("DRAFTING RULES"))).toHaveLength(1);
 
     const [held, ran] = result.toolCalls;
     expect(held).toMatchObject({
@@ -357,5 +369,116 @@ describe("engine: a bound skill reaches the model before its tool's first call r
     expect(notDelivered.map((e) => e.data)).toEqual([
       expect.objectContaining({ skillName: "connector:notes:n", reason: "capped" }),
     ]);
+  });
+});
+
+/** The index of a user message directly after a tool message, or -1. */
+const userAfterTool = (prompt: LanguageModelV4Prompt) =>
+  prompt.findIndex((m, i) => m.role === "user" && prompt[i - 1]?.role === "tool");
+
+/** Each tool result's text in `message`, by tool call id. */
+function resultsById(message: LanguageModelV4Message | undefined): Record<string, string> {
+  if (message?.role !== "tool") return {};
+  const out: Record<string, string> = {};
+  for (const p of message.content) {
+    if (p.type === "tool-result" && "value" in p.output) out[p.toolCallId] = String(p.output.value);
+  }
+  return out;
+}
+
+describe("engine: skill guidance rides a tool result, never a user message after it", () => {
+  it("goes in the held call's result, not a sibling's", async () => {
+    const r = run({
+      turns: [
+        [
+          { id: "c1", name: "outreach__draft_email" },
+          { id: "c2", name: "outreach__list_campaigns" },
+        ],
+      ],
+      candidates: [DRAFTING],
+    });
+    await r.result;
+    expect(r.executed).toEqual(["c2"]);
+    const second = r.prompts[1] ?? [];
+    expect(userAfterTool(second)).toBe(-1);
+    expect(second.at(-1)?.role).toBe("tool");
+    const results = resultsById(second.at(-1));
+    expect(results.c1).toStartWith("Not run: outreach__draft_email");
+    expect(results.c1).toContain("DRAFTING RULES");
+    expect(results.c2).toBe("ok");
+  });
+
+  it("goes in the last result after a call that ran", async () => {
+    const r = run({
+      turns: [
+        [
+          { id: "c1", name: "outreach__list_campaigns" },
+          { id: "c2", name: "outreach__list_campaigns" },
+        ],
+      ],
+      candidates: [{ ...DRAFTING, toolAffinity: ["outreach__*"], implicitBinding: true }],
+    });
+    await r.result;
+    expect(r.executed).toEqual(["c1", "c2"]);
+    const second = r.prompts[1] ?? [];
+    expect(userAfterTool(second)).toBe(-1);
+    const results = resultsById(second.at(-1));
+    expect(results.c1).toBe("ok");
+    expect(results.c2).toStartWith("ok\n\n");
+    expect(results.c2).toContain("DRAFTING RULES");
+  });
+
+  it("stays in the run's history: a later call still sees it, once", async () => {
+    const r = run({
+      turns: [
+        [{ id: "c1", name: "outreach__draft_email" }],
+        [{ id: "c2", name: "outreach__draft_email" }],
+      ],
+      candidates: [DRAFTING],
+    });
+    await r.result;
+    const third = texts(r.prompts[2] ?? []);
+    expect(third.filter((t) => t.includes("DRAFTING RULES"))).toHaveLength(1);
+    for (const prompt of r.prompts) expect(userAfterTool(prompt)).toBe(-1);
+  });
+
+  it("comes before the final-step reminder when both ride the last result", async () => {
+    const r = run({
+      turns: [[{ id: "c1", name: "outreach__draft_email" }]],
+      candidates: [DRAFTING],
+      extra: { maxIterations: 2 },
+    });
+    await r.result;
+    const value = resultsById((r.prompts[1] ?? []).at(-1)).c1 ?? "";
+    const guidanceAt = value.indexOf("DRAFTING RULES");
+    expect(guidanceAt).toBeGreaterThan(0);
+    expect(value.indexOf("This is your final step.")).toBeGreaterThan(guidanceAt);
+  });
+});
+
+// Every provider family, on its own adapter: the guidance lands inside the
+// provider's tool-result carrier, and no user message follows a tool message.
+describe("skill guidance on every provider's wire", () => {
+  const wireBody = useProviderWire();
+  let afterHold: LanguageModelV4Prompt;
+  beforeAll(async () => {
+    const r = run({
+      turns: [
+        [{ id: "c1", name: "outreach__draft_email" }],
+        [{ id: "c2", name: "outreach__draft_email" }],
+      ],
+      candidates: [DRAFTING],
+    });
+    await r.result;
+    afterHold = r.prompts[1] ?? [];
+  });
+
+  it.each([...PROVIDERS])("%s: inside the held call's tool result", async (provider) => {
+    const items = itemsOf(await wireBody(provider, afterHold));
+    const last = items.at(-1);
+    expect(isToolResultCarrier(provider, last)).toBe(true);
+    expect(JSON.stringify(last)).toContain("DRAFTING RULES");
+    expect(JSON.stringify(items.slice(0, -1))).not.toContain("DRAFTING RULES");
+    expect(wireUserAfterTool(items)).toBe(-1);
   });
 });

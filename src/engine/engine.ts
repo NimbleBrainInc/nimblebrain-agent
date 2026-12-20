@@ -817,14 +817,56 @@ function appendFinalStepReminder(
       tail?.type === "tool-result" &&
       (tail.output.type === "text" || tail.output.type === "error-text")
     ) {
-      const carried: LanguageModelV4ToolResultPart = {
-        ...tail,
-        output: { ...tail.output, value: `${tail.output.value}\n\n${finalStep}` },
-      };
+      const carried = withCarriedText(tail, [finalStep]);
       return [...callMessages.slice(0, -1), { ...last, content: [...parts.slice(0, -1), carried] }];
     }
   }
   return [...callMessages, { role: "user", content: [{ type: "text", text: finalStep }] }];
+}
+
+/**
+ * A tool result carrying `blocks` after its own text, each separated by a blank
+ * line. Text the engine adds to the model's view of a step (a skill's guidance,
+ * the final-step reminder) rides a tool result this way rather than a user
+ * message after the tool message, which some Chat Completions APIs refuse. The
+ * engine writes every tool result as text, so another output shape is returned
+ * as is.
+ */
+function withCarriedText(
+  part: LanguageModelV4ToolResultPart,
+  blocks: readonly string[],
+): LanguageModelV4ToolResultPart {
+  if (blocks.length === 0) return part;
+  const { output } = part;
+  if (output.type !== "text" && output.type !== "error-text") return part;
+  return { ...part, output: { ...output, value: [output.value, ...blocks].join("\n\n") } };
+}
+
+/**
+ * Where an iteration's delivered guidance sits: the formatted blocks each of its
+ * tool results carries, keyed by tool call id, in delivery order. A body goes in
+ * the result of the call it held, and otherwise in the iteration's last result.
+ * Empty when the iteration has no tool result to carry it.
+ */
+function guidanceByToolCall(
+  toolCallIds: readonly string[],
+  deliveries: readonly ConnectorSkillInjectedPayload[],
+): Map<string, string[]> {
+  const byCall = new Map<string, string[]>();
+  const last = toolCallIds[toolCallIds.length - 1];
+  if (last === undefined) return byCall;
+  for (const d of deliveries) {
+    const target =
+      d.heldToolCallId !== undefined && toolCallIds.includes(d.heldToolCallId)
+        ? d.heldToolCallId
+        : last;
+    const blocks = byCall.get(target) ?? [];
+    blocks.push(
+      formatConnectorSkillBlock(d.skillName, d.scope, d.skillBody, d.heldToolCallId !== undefined),
+    );
+    byCall.set(target, blocks);
+  }
+  return byCall;
 }
 
 /**
@@ -1021,7 +1063,9 @@ function notAvailableToAgent(toolCall: LanguageModelV4ToolCall, call: ToolCall):
 /**
  * The result a held call returns in place of running: an error, because
  * nothing ran, carrying {@link SKILL_GUIDANCE_PENDING} so task accounting can
- * tell it from a failure. The guidance follows it in history.
+ * tell it from a failure. The guidance rides this step's tool results: this
+ * result, after its text, unless another call in the same step was held for
+ * the same skill first.
  */
 function heldResult(toolName: string, delivered: string[], notIncluded: string[]): ToolResult {
   const left =
@@ -1031,7 +1075,7 @@ function heldResult(toolName: string, delivered: string[], notIncluded: string[]
   return {
     content: textContent(
       `Not run: ${toolName} is governed by guidance you have not read yet (${delivered.join(", ")}). ` +
-        `It follows this result. Read it, then call ${toolName} again.${left}`,
+        `It is in this step's tool results. Read it, then call ${toolName} again.${left}`,
     ),
     isError: true,
     structuredContent: {
@@ -1167,7 +1211,7 @@ interface SkillDelivery {
   fetches: PendingOverlayFetch[];
   /** Skills that have held a call in this run. A skill holds at most once per run. */
   held: Set<string>;
-  /** Bodies ready to deliver after this iteration's tool results. */
+  /** Bodies ready to deliver in this iteration's tool results. */
   pending: ConnectorSkillInjectedPayload[];
   /** Left out of a hold by its size cap: not delivered, but not offered again this run. */
   notIncluded: Set<string>;
@@ -1233,9 +1277,9 @@ export class AgentEngine {
     // runs. The first call to a bound tool is held (`holdForGuidance`) until
     // the body has been read, unless a promotion already delivered it; a call
     // that runs anyway (a read its server's default binding does not hold, a
-    // hook rename) gets the guidance after it. Bodies drain after the
-    // iteration's tool results, before the model's next action, in the
-    // position the reconstructor replays them into.
+    // hook rename) gets the guidance after it. Bodies drain into the
+    // iteration's tool results (the held call's, else the last), before the
+    // model's next action.
     //
     // The dedup set is seeded primarily from `alreadyInjectedConnectorSkills`,
     // which the runtime computes from the UN-rehydrated history:
@@ -1368,8 +1412,8 @@ export class AgentEngine {
         // server's skill guidance once, now, so the model has the workflow before it
         // starts using the tools (not only when the first one is called at tool.start).
         // Delivery rides the history tail (cache-safe — never the frozen prefix) and
-        // lands after this iteration's tool results, so the guidance is in context for
-        // the model's next action in THIS run.
+        // lands in this iteration's last tool result, so the guidance is in context
+        // for the model's next action in THIS run.
         this.injectConnectorSkillOverlays(skills, toolName);
 
         // Backstop: cap active tools by evicting LRU agent-promoted entries.
@@ -1518,6 +1562,11 @@ export class AgentEngine {
             ),
         });
         callMessages = appendFinalStepReminder(callMessages, finalStep);
+        // A retry after a context overflow re-windows the history and builds
+        // its prompt the same way, carrying this step's reminder decision: a
+        // retried final step is still final.
+        const messagesForRetry = (attempt: number) =>
+          appendFinalStepReminder(sanitizeMessages(runTransform(attempt)), finalStep);
 
         // The run-wide input cap and the spend accounts, checked against the
         // prompt about to be sent, before it is sent.
@@ -1633,7 +1682,7 @@ export class AgentEngine {
         const response = await this.callModelWithOverflowRecovery(
           callOnce,
           callMessages,
-          runTransform,
+          messagesForRetry,
           config,
           runId,
         );
@@ -1725,48 +1774,33 @@ export class AgentEngine {
         const { toolResultParts, toolCallRecords } = buildToolResults(toolResults);
         allToolCalls.push(...toolCallRecords);
 
-        // 6. Feed results back as tool message
-        history.push({ role: "tool", content: toolResultParts });
-
-        // 7. Deliver any overlay surfaced while those tools ran, in the same
-        // position the reconstructor will replay it into — after this
-        // iteration's tool results. The model reads the guidance before its
-        // next action, which is what "surface on first use" means. Recording
-        // the event here and leaving the body to a later rehydration would
-        // deliver it after the calls it governs had already happened, and a
-        // single-run conversation would never see it at all.
-        //
-        // The role is `user`, not `assistant`, and that is load-bearing: this
-        // message ENDS the history for the next model call of this same run,
-        // and a trailing assistant message is an Anthropic prefill — the model
-        // continues the guidance block instead of starting its own turn, and
-        // that continuation is its real, user-visible output. `user` is the
-        // role the codebase already injects synthetic non-user guidance under
-        // (see `appendFinalStepReminder`), and it is trailing-safe.
-        // An overlay whose body is fetched on demand (a server-published
-        // skill) is recorded once its body is in hand. It is recorded before
-        // the next `llm.response`, the same iteration the injector fired in,
-        // so replay places it where the live run does. A body that cannot be
-        // fetched is not delivered, and the skill stays eligible.
+        // 6. Deliver any guidance surfaced while those tools ran, inside this
+        // iteration's tool results: the call it held, else the last result.
+        // The model reads it before its next action, which is what "surface on
+        // first use" means. It rides a tool result rather than a message after
+        // the tool message because a user message right after a tool message
+        // is a 400 on some Chat Completions APIs (`withCarriedText`). An
+        // overlay whose body is fetched on demand (a server-published skill)
+        // is recorded (`connector.skill.injected`, with the call it held) once
+        // its body is in hand, before the next `llm.response`, so a host
+        // replaying the conversation can place it where the live run did. A
+        // body that cannot be fetched is not delivered, and the skill stays
+        // eligible.
         await this.settleOverlayFetches(skills);
-        for (const overlay of skills.pending) {
-          history.push({
-            role: "user",
-            content: [
-              {
-                type: "text",
-                text: formatConnectorSkillBlock(
-                  overlay.skillName,
-                  overlay.scope,
-                  overlay.skillBody,
-                  overlay.heldToolCallId !== undefined,
-                ),
-              },
-            ],
-          });
-        }
+        const guidance = guidanceByToolCall(
+          toolResultParts.map((p) => p.toolCallId),
+          skills.pending,
+        );
         skills.pending.length = 0;
         skills.queued.clear();
+
+        // 7. Feed results back as tool message
+        history.push({
+          role: "tool",
+          content: toolResultParts.map((part) =>
+            withCarriedText(part, guidance.get(part.toolCallId) ?? []),
+          ),
+        });
 
         iteration++;
       }
@@ -2018,15 +2052,16 @@ export class AgentEngine {
   /**
    * Call the model once, recovering from a single provider-reported
    * context-window overflow. The pre-flight `resolveMessageBudget` should make
-   * this rare; when it fires, we re-window with the hook's own
-   * `overflowAttempt`-driven scaling (typically halves the budget) and retry
+   * this rare; when it fires, `messagesForRetry` re-windows with the hook's
+   * own `overflowAttempt`-driven scaling (typically halves the budget) and
+   * builds the prompt as the first attempt's was built, and the call is retried
    * once. A second overflow propagates the original error so the UI can surface
    * a clear "conversation too long" message rather than silently looping.
    */
   private async callModelWithOverflowRecovery(
     callOnce: (msgs: LanguageModelV4Message[]) => Promise<StreamResult>,
     initialMessages: LanguageModelV4Message[],
-    runTransform: (attempt: number) => LanguageModelV4Message[],
+    messagesForRetry: (attempt: number) => LanguageModelV4Message[],
     config: EngineConfig,
     runId: string,
   ): Promise<StreamResult> {
@@ -2063,7 +2098,7 @@ export class AgentEngine {
               errorMessage,
             },
           });
-          callMessages = sanitizeMessages(runTransform(overflowAttempt));
+          callMessages = messagesForRetry(overflowAttempt);
           continue;
         }
         // Terminal LLM failure: the call threw, in-call retry is exhausted,
