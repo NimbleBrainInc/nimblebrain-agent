@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { createRunSupervisor } from "../../../src/engine/supervisor.ts";
+import { createRunSupervisor, type SupervisorVerdict } from "../../../src/engine/supervisor.ts";
 import {
   INFRA_ERROR_META_KEY,
   NON_ADVANCING_META_KEY,
@@ -444,6 +444,86 @@ describe("supervisor — per-tool isolation", () => {
     // bar still hasn't tripped
     const vb = sup.observe(call("bar"), eB);
     expect(vb.type).toBe("pass");
+  });
+});
+
+describe("supervisor — calls through the call tool", () => {
+  const wrapped = (name: string, args: Record<string, unknown> = {}) =>
+    call("nb__call_tool", { name, arguments: args });
+
+  it("trips a loop alternating two wrapped tools, on the tool that repeats", () => {
+    const sup = createRunSupervisor();
+    const eF = textResult("foo err", true);
+    const eB = textResult("bar err", true);
+    const verdicts: SupervisorVerdict[] = [];
+    for (let i = 0; i < 3; i++) {
+      verdicts.push(sup.observe(wrapped("src__foo", { i }), eF));
+      verdicts.push(sup.observe(wrapped("src__bar", { i }), eB));
+    }
+    expect(verdicts.slice(0, 4).map((v) => v.type)).toEqual(["pass", "pass", "pass", "pass"]);
+    expect(verdicts[4]).toMatchObject({ type: "synth", trippedTool: "src__foo" });
+    expect(verdicts[5]).toMatchObject({ type: "synth", trippedTool: "src__bar" });
+    expect(textOf((verdicts[4] as { replacement: ToolResult }).replacement)).toContain(
+      "Tool `src__foo` made no progress",
+    );
+  });
+
+  it("a trip on one wrapped tool leaves the others alone", () => {
+    const sup = createRunSupervisor();
+    const e = textResult("err", true);
+    for (let i = 0; i < 3; i++) sup.observe(wrapped("src__foo"), e);
+    expect(sup.snapshot().trippedTools).toEqual(["src__foo"]);
+
+    expect(sup.observe(wrapped("src__bar"), e).type).toBe("pass");
+    expect(sup.repeatRefusal(wrapped("src__bar"))).toBeNull();
+    expect(sup.repeatRefusal(wrapped("src__foo"))).not.toBeNull();
+    // A success on another wrapped tool does not clear this one's trip.
+    sup.observe(wrapped("src__bar"), textResult("found it"));
+    expect(sup.snapshot().trippedTools).toEqual(["src__foo"]);
+  });
+
+  it("spends each wrapped tool's non-advancing budget separately", () => {
+    const sup = createRunSupervisor({ maxNonAdvancingCalls: 2 });
+    const miss = { ...textResult("no match"), _meta: { [NON_ADVANCING_META_KEY]: true } };
+    expect(sup.observe(wrapped("src__foo", { q: "a" }), miss).type).toBe("pass");
+    expect(sup.observe(wrapped("src__bar", { q: "b" }), miss).type).toBe("pass");
+    expect(sup.observe(wrapped("src__foo", { q: "c" }), miss)).toMatchObject({
+      type: "synth",
+      trippedTool: "src__foo",
+    });
+  });
+
+  it("a read of the instructions between stuck calls does not break the streak", () => {
+    const sup = createRunSupervisor();
+    const e = textResult("foo err", true);
+    const read = textResult("Not run: these are the instructions for src__foo.");
+    const verdicts: SupervisorVerdict[] = [];
+    for (let i = 0; i < 3; i++) {
+      verdicts.push(sup.observe(call("nb__call_tool", { name: "src__foo" }), read));
+      verdicts.push(sup.observe(wrapped("src__foo", { i }), e));
+    }
+    expect(verdicts.slice(0, 5).every((v) => v.type === "pass")).toBe(true);
+    expect(verdicts[5]).toMatchObject({ type: "synth", trippedTool: "src__foo" });
+  });
+
+  it("a read neither clears a trip nor is replaced while the tool is tripped", () => {
+    const sup = createRunSupervisor();
+    const e = textResult("foo err", true);
+    for (let i = 0; i < 3; i++) sup.observe(wrapped("src__foo"), e);
+    const read = textResult("Not run: these are the instructions for src__foo.");
+    expect(sup.observe(call("nb__call_tool", { name: "src__foo" }), read).type).toBe("pass");
+    expect(sup.snapshot().trippedTools).toEqual(["src__foo"]);
+    expect(sup.repeatRefusal(wrapped("src__foo"))).not.toBeNull();
+  });
+
+  it("keeps a call that names no tool under the call tool", () => {
+    const sup = createRunSupervisor();
+    const e = textResult("Send the name of the tool to call.", true);
+    for (let i = 0; i < 2; i++) sup.observe(call("nb__call_tool", {}), e);
+    expect(sup.observe(call("nb__call_tool", { name: "" }), e)).toMatchObject({
+      type: "synth",
+      trippedTool: "nb__call_tool",
+    });
   });
 });
 

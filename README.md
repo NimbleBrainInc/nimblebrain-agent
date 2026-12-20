@@ -202,9 +202,12 @@ it or sent it inside the stream, as Anthropic does with `overloaded_error`) answ
 JSON-RPC internal error (`-32603`), message `Internal error: model call failed with status <status>:
 <reason>`, whose `data` carries:
 
-- `"nimblebrain-agent/modelError"`: `{ status, reason? }`, the call's HTTP status and the provider's
-  reason: the body it answered with, else the error's message, at most 500 characters. Every
-  credential the agent holds (a route's headers, the process's keys) is cut from it.
+- `"nimblebrain-agent/modelError"`: `{ status, reason?, kind? }`, the call's HTTP status and the
+  provider's reason: the body it answered with, else the error's message, at most 500 characters.
+  Every credential the agent holds (a route's headers, the process's keys) is cut from it. `kind` is
+  `"auth"` when the endpoint refused the call's key, in whichever form its provider refuses one
+  (a 401 from most, a 400 from Gemini and xAI), so a host reads one signal for every provider and
+  needs no provider's error format. A host reads a `kind` it does not know as none.
 - `"nimblebrain-agent/usage"`: the usage of the turn's model calls before the failed one, in the
   shape above.
 

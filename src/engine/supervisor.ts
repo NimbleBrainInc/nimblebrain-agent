@@ -70,6 +70,23 @@ import {
  * adaptive retry behaviour (a tool that fails once with error A, then
  * once with error B, then succeeds, never trips).
  *
+ * The tool is the one the call reaches. A host that serves a fixed tool list
+ * reaches every other tool through its call tool (`nb__call_tool`, input
+ * `{name, arguments}`), which the host unwraps. Keyed on the name the model
+ * sent, every tool behind it would share one streak, one budget and one trip:
+ * a loop alternating two of them would reset the streak on every call and
+ * never trip, and one stuck tool would put all the others on probation. So a
+ * call through it is keyed, and named in every directive, by the tool it names
+ * (`guardKey`). Its fingerprint keeps the whole wrapper input, in which the
+ * name is constant within one tool's state.
+ *
+ * A call through it with no `arguments` only reads the tool's instructions: the
+ * host answers it with them as a success and never runs the tool. That says
+ * nothing about the tool, and counted as an advancing success it would clear
+ * the tool's trip and budget and break its streak, so a model alternating a
+ * read and a stuck call would never trip. It is skipped, as an infrastructure
+ * failure is, and its instructions pass through even while the tool is tripped.
+ *
  * RECOVERY — a trip is a verdict on the evidence so far, not a life
  * sentence. A tripped tool that returns an ADVANCING SUCCESS (not an
  * error, not infra-flagged, not `_meta`-flagged non-advancing) whose
@@ -230,6 +247,26 @@ interface ToolState {
 const DEFAULT_MAX_REPEATS = 3;
 const DEFAULT_FINGERPRINT_CAP = 512;
 const DEFAULT_MAX_NON_ADVANCING = 6;
+
+/** A host's call tool: `{name, arguments}` reaches the tool named. See the file header. */
+const CALL_TOOL_NAME = "nb__call_tool";
+
+/**
+ * The tool a call reaches, which the guard's state is kept under: the tool a
+ * call through the call tool names, otherwise the tool called. A call through it
+ * that names no tool is the call tool's own, refused by the host, and is kept
+ * under the call tool.
+ */
+function guardKey(call: ToolCall): string {
+  if (call.name !== CALL_TOOL_NAME) return call.name;
+  const inner = call.input.name;
+  return typeof inner === "string" && inner !== "" ? inner : call.name;
+}
+
+/** A call through the call tool that only reads the named tool's instructions. */
+function isInstructionRead(call: ToolCall): boolean {
+  return guardKey(call) !== call.name && call.input.arguments === undefined;
+}
 
 /**
  * Fold away the differences between two spellings of the same question:
@@ -435,9 +472,22 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
   }
 
   function observe(call: ToolCall, result: ToolResult): SupervisorVerdict {
-    const state = getState(call.name);
+    const tool = guardKey(call);
+    const state = getState(tool);
     state.totalCalls += 1;
 
+    // Never ran, so not evidence about the tool (see the file header).
+    if (isInstructionRead(call)) return { type: "pass" };
+    return judge(tool, state, call, result);
+  }
+
+  /** The verdict on a result that is evidence about `tool`, its state updated. */
+  function judge(
+    tool: string,
+    state: ToolState,
+    call: ToolCall,
+    result: ToolResult,
+  ): SupervisorVerdict {
     if (state.tripped) {
       // A tripped tool that ADVANCES has disproved the trip — clear it and let
       // the real result through (see RECOVERY in the file header). The bar is
@@ -473,8 +523,8 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
       const repeats = state.trippedRepeats ?? state.consecutiveRepeats;
       return {
         type: "synth",
-        replacement: probationReplacement(call.name, result, originalText, repeats),
-        trippedTool: call.name,
+        replacement: probationReplacement(tool, result, originalText, repeats),
+        trippedTool: tool,
         consecutiveRepeats: repeats,
       };
     }
@@ -508,14 +558,15 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     const originalText = extractTextForModel(result.content).trim();
     return {
       type: "synth",
-      replacement: synthReplacement(call.name, originalText, repeats),
-      trippedTool: call.name,
+      replacement: synthReplacement(tool, originalText, repeats),
+      trippedTool: tool,
       consecutiveRepeats: repeats,
     };
   }
 
   function repeatRefusal(call: ToolCall): ToolResult | null {
-    const state = states.get(call.name);
+    const tool = guardKey(call);
+    const state = states.get(tool);
     if (!state?.tripped) return null;
     const input = canonicalJson(call.input);
     const refused =
@@ -528,7 +579,7 @@ export function createRunSupervisor(config: SupervisorConfig = {}): RunSuperviso
     // what the refusal is narrow to, not as an invitation to call again. The
     // count is the tool's, since the streak of an error trip spans inputs.
     const directive =
-      `[NB supervisor] This call to \`${call.name}\` was not run. The tool made no progress ` +
+      `[NB supervisor] This call to \`${tool}\` was not run. The tool made no progress ` +
       `${state.trippedRepeats} times in a row in this run, and the same call (same tool, same ` +
       `input) has already been answered without progress, so it was not run again, even if its ` +
       `answer could have changed since. A call with different input is not refused.\n\n` +

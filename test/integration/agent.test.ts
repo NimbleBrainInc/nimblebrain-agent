@@ -411,6 +411,7 @@ describe("a turn that fails on a model call", () => {
     expect((failed.data as Record<string, unknown>)[MODEL_ERROR_KEY]).toEqual({
       status: 401,
       reason: '{"error":"bad token [redacted]"}',
+      kind: "auth",
     });
   });
 
