@@ -28,7 +28,7 @@ import {
 import type { TokenUsage } from "../usage/types.ts";
 
 /** The contract's version, announced on `initialize`. */
-export const CONTRACT_VERSION = "1.0";
+export const CONTRACT_VERSION = "1.1";
 
 /** `_meta` key on the `initialize` response that carries {@link CONTRACT_VERSION}. */
 export const CONTRACT_META_KEY = "nimblebrain-agent/contract";
@@ -171,6 +171,13 @@ export const ModelCallFailureSchema = Type.Object(
   {
     status: Type.Integer({ description: "The model call's HTTP status." }),
     reason: Type.Optional(Type.String({ description: "The provider's reason, credentials cut." })),
+    kind: Type.Optional(
+      Type.String({
+        minLength: 1,
+        description:
+          "What the failure is, in one form for every provider. \"auth\": the endpoint the call went to refused its credential, whatever status it answered with (a 401, Gemini's 400 `API_KEY_INVALID`, xAI's 400 `Incorrect API key`). Absent when the agent does not classify the failure. A host reads a kind it does not know as absent.",
+      }),
+    ),
   },
   { $id: "ModelCallFailure", description: "Under MODEL_ERROR_KEY." },
 );
