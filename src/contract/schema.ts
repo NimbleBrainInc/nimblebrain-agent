@@ -28,7 +28,7 @@ import {
 import type { TokenUsage } from "../usage/types.ts";
 
 /** The contract's version, announced on `initialize`. */
-export const CONTRACT_VERSION = "1.0";
+export const CONTRACT_VERSION = "1.1";
 
 /** `_meta` key on the `initialize` response that carries {@link CONTRACT_VERSION}. */
 export const CONTRACT_META_KEY = "nimblebrain-agent/contract";
@@ -152,6 +152,13 @@ export const ModelCallUsageSchema = Type.Object(
       minimum: 0,
       description: "The call's wall time in milliseconds, its retries included.",
     }),
+    ttftMs: Type.Optional(
+      Type.Number({
+        minimum: 0,
+        description:
+          "Milliseconds from the successful attempt's stream start to its first output part. Absent when the call streamed no output part, and on a summary.",
+      }),
+    ),
   },
   { $id: "ModelCallUsage", description: "One model call of a turn." },
 );
@@ -359,6 +366,7 @@ export interface ModelCallUsage {
   purpose: "turn" | "summary";
   usage: TokenUsage;
   llmMs: number;
+  ttftMs?: number;
 }
 export interface TurnUsage {
   calls: ModelCallUsage[];

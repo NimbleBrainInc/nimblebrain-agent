@@ -58,6 +58,13 @@ describe("the contract document", () => {
     expect(bad({ model: "anthropic:m", purpose: "turn", usage, llmMs: -1 })).toBe(false);
     expect(bad({ model: "anthropic:m", purpose: "turn", usage })).toBe(false);
     expect(bad({ model: "anthropic:m", purpose: "fold", usage, llmMs: 1 })).toBe(false);
+    // Time to first token is optional; a negative one is not the contract.
+    expect(bad({ model: "anthropic:m", purpose: "turn", usage, llmMs: 812, ttftMs: 240 })).toBe(
+      true,
+    );
+    expect(bad({ model: "anthropic:m", purpose: "turn", usage, llmMs: 812, ttftMs: -1 })).toBe(
+      false,
+    );
   });
 
   test("lets a newer host send a session option this version does not name", () => {

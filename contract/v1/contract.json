@@ -3,7 +3,7 @@
   "$id": "urn:nimblebrain-agent:contract:v1",
   "title": "nimblebrain-agent contract",
   "description": "What nimblebrain-agent takes and reports beyond ACP. Announced on `initialize` under `_meta[\"nimblebrain-agent/contract\"]`.",
-  "version": "1.0",
+  "version": "1.1",
   "locations": [
     {
       "schema": "SessionOptions",
@@ -351,6 +351,11 @@
         "llmMs": {
           "minimum": 0,
           "description": "The call's wall time in milliseconds, its retries included.",
+          "type": "number"
+        },
+        "ttftMs": {
+          "minimum": 0,
+          "description": "Milliseconds from the successful attempt's stream start to its first output part. Absent when the call streamed no output part, and on a summary.",
           "type": "number"
         }
       }

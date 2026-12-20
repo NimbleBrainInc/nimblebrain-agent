@@ -188,8 +188,11 @@ A `session/prompt` response carries in `_meta`:
 - `"nimblebrain-agent/stopReason"`: nimblebrain-agent's own stop reason (for example
   `max_input_tokens`), finer than ACP's `stopReason`.
 - `"nimblebrain-agent/usage"`: every model call of the turn in the order it finished, each as
-  `{ model, purpose: "turn" | "summary", usage, llmMs }`, and their `total`. `llmMs` is the
-  call's wall time in milliseconds, its retries included. `usage` is a
+  `{ model, purpose: "turn" | "summary", usage, llmMs, ttftMs? }`, and their `total`. `llmMs` is the
+  call's wall time in milliseconds, its retries included. `ttftMs` is its time to first token: from
+  the successful attempt's stream start to its first output part (text, reasoning or a tool call's
+  input), so a host can tell slow prefill from a long answer; it is absent when the call streamed no
+  output part, and on a summary. `usage` is a
   `TokenUsage` (`src/usage/types.ts`), which keeps what ACP's `usage` drops: the 1-hour share of cache writes, and the
   per-call split that tiered prices are computed from. A cancelled turn reports the calls that
   finished before the cancel; a call the cancel cut off reported no usage and is not listed.
@@ -221,7 +224,7 @@ what it sends; the agent checks the session options it is sent and refuses one t
 naming where. A session option the document does not name is ignored, so a newer host can send one.
 
 The agent announces the contract's version on `initialize`, as
-`_meta["nimblebrain-agent/contract"]` (`"1.0"`). A minor version only adds: a new optional field, a
+`_meta["nimblebrain-agent/contract"]` (`"1.1"`). A minor version only adds: a new optional field, a
 new location. A major version removes or repurposes a field, so a host built for another major
 should refuse the agent before it opens a session.
 
