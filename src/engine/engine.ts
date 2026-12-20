@@ -771,9 +771,25 @@ function resolveCallPrompt(config: EngineConfig, systemPrompt: string): string {
  * would bust its (1-hour) cache breakpoint — and the whole message prefix after
  * it — on the final call of every run. As a tail message the reminder rides the
  * volatile (5-minute) region and leaves the stable prefix byte-identical, so the
- * final call still reads it from cache. Merge into a trailing user turn when
- * present to avoid consecutive user messages; otherwise append a fresh one.
- * No-op when `isFinalStep` is false.
+ * final call still reads it from cache.
+ *
+ * Where it goes depends on the last message, so that every provider's API
+ * takes the result:
+ * - After a tool message (every iteration but the first), it rides the last
+ *   tool result, after that result's own text. A user message right after a
+ *   tool message is refused by some Chat Completions APIs (a 400, "Unexpected
+ *   role 'user' after role 'tool'").
+ * - After a user message (a run whose first step is its last), it merges into
+ *   that message, so no two user messages sit side by side.
+ * - Otherwise (an assistant message last, or a tool result with no text to
+ *   carry it), it is a fresh user message, which follows an assistant or user
+ *   message on every provider. A tool result the engine writes is always text,
+ *   so the fresh message follows a tool message only in a history a client
+ *   brought with a non-text result last.
+ *
+ * Messages are copied, never edited: `callMessages` shares its objects with the
+ * run's history, so a later call sees the result without the reminder. No-op
+ * when `isFinalStep` is false.
  *
  * The wording names no audience and no format: the same reminder ends a chat
  * turn and a task run whose answer must match an output schema.
@@ -793,6 +809,20 @@ function appendFinalStepReminder(
       ...callMessages.slice(0, -1),
       { ...last, content: [...last.content, { type: "text", text: finalStep }] },
     ];
+  }
+  if (last?.role === "tool") {
+    const parts = last.content;
+    const tail = parts[parts.length - 1];
+    if (
+      tail?.type === "tool-result" &&
+      (tail.output.type === "text" || tail.output.type === "error-text")
+    ) {
+      const carried: LanguageModelV4ToolResultPart = {
+        ...tail,
+        output: { ...tail.output, value: `${tail.output.value}\n\n${finalStep}` },
+      };
+      return [...callMessages.slice(0, -1), { ...last, content: [...parts.slice(0, -1), carried] }];
+    }
   }
   return [...callMessages, { role: "user", content: [{ type: "text", text: finalStep }] }];
 }
@@ -814,6 +844,26 @@ function nearRunInputCap(
   if (config.maxRunInputTokens === undefined) return false;
   const projected = Math.max(call.lastCallInputTokens, call.estimate());
   return call.spentInput + 2 * projected > config.maxRunInputTokens;
+}
+
+/**
+ * Whether the call about to be sent carries the final-step reminder: the run's
+ * last iteration, or its last likely call under the run-wide input cap. A
+ * tool-less run never does: it is one plain call, and the reminder speaks of
+ * tools.
+ */
+function isRemindedFinalStep(
+  config: EngineConfig,
+  call: {
+    toolless: boolean;
+    lastIteration: boolean;
+    spentInput: number;
+    lastCallInputTokens: number;
+    estimate: () => number;
+  },
+): boolean {
+  if (call.toolless) return false;
+  return call.lastIteration || nearRunInputCap(config, call);
 }
 
 /**
@@ -1208,6 +1258,10 @@ export class AgentEngine {
     };
 
     const directTools = [...tools];
+    // A run offered no tools, with none to promote (a host's own model work,
+    // such as a title or a summary), is one plain call: its one step needs no
+    // wrap-up reminder, which speaks of tools and would change the work's prompt.
+    const toolless = tools.length === 0 && !config.toolPromotion;
     const directToolNames = new Set(directTools.map((t) => t.name));
     // LRU bookkeeping for agent-promoted tools. Initial tools (passed in
     // `tools`) are NEVER tracked here, so the eviction loop can never
@@ -1417,17 +1471,17 @@ export class AgentEngine {
         let callMessages = sanitizeMessages(windowed);
         const callPrompt = resolveCallPrompt(config, systemPrompt);
 
-        const finalStep =
-          iteration === maxIter - 1 ||
-          nearRunInputCap(config, {
-            spentInput: cumulativeUsage.inputTokens,
-            lastCallInputTokens,
-            estimate: () =>
-              estimatePromptTokens(
-                [{ role: "system", content: callPrompt }, ...callMessages],
-                modelTools,
-              ),
-          });
+        const finalStep = isRemindedFinalStep(config, {
+          toolless,
+          lastIteration: iteration === maxIter - 1,
+          spentInput: cumulativeUsage.inputTokens,
+          lastCallInputTokens,
+          estimate: () =>
+            estimatePromptTokens(
+              [{ role: "system", content: callPrompt }, ...callMessages],
+              modelTools,
+            ),
+        });
         callMessages = appendFinalStepReminder(callMessages, finalStep);
 
         // The run-wide input cap and the spend accounts, checked against the
