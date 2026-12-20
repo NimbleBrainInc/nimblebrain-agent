@@ -215,6 +215,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
       session.turn?.abort();
       const turn = new AbortController();
       session.turn = turn;
+      closeUnansweredToolResults(session.history);
       session.history.push(promptToUserMessage(ctx.params.prompt));
 
       const updates = createUpdateStream(ctx.client, ctx.params.sessionId);
@@ -591,6 +592,28 @@ function createUpdateStream(client: acp.AgentContext, sessionId: string) {
     },
     drained: () => chain,
   };
+}
+
+/** What closes tool results no model answer followed, before the next prompt. */
+export const UNANSWERED_TOOL_RESULTS_MARKER =
+  "[Previous turn ended after its tool calls, without a final response.]";
+
+/**
+ * Close a history that ends on tool results with an assistant message saying
+ * so, before a prompt is appended to it. A turn ends there when it stops after
+ * its tools ran and before the model answered them: a cancel, a failed model
+ * call, its input or spend cap, or its last step calling tools. A host's
+ * history can end there too. Some Chat Completions APIs refuse a user message
+ * directly after a tool message with a 400 ("Unexpected role 'user' after role
+ * 'tool'"), which would fail every later turn of the session; the marker also
+ * tells the model those results went unanswered.
+ */
+export function closeUnansweredToolResults(history: LanguageModelV4Message[]): void {
+  if (history.at(-1)?.role !== "tool") return;
+  history.push({
+    role: "assistant",
+    content: [{ type: "text", text: UNANSWERED_TOOL_RESULTS_MARKER }],
+  });
 }
 
 /**
