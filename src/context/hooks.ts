@@ -12,7 +12,7 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { summarizeMessages } from "../conversation/compaction.ts";
 import { applyReasoningReplayPolicy, windowMessages } from "../conversation/window.ts";
-import type { EngineHooks, ToolSchema } from "../engine/types.ts";
+import type { EngineHooks, SpendGate, ToolSchema } from "../engine/types.ts";
 import { getModelByString, getProviderFromModel } from "../model/catalog.ts";
 import { buildMidTurnCompaction } from "../runtime/mid-turn-compaction.ts";
 import { resolveMessageBudget } from "../runtime/resolve-message-budget.ts";
@@ -30,6 +30,8 @@ export interface TurnContext {
     languageModel: LanguageModelV4;
     /** Told the usage and wall time in milliseconds of each summary it writes. */
     onUsage(usage: TokenUsage, llmMs: number): void;
+    /** The spend gate a summary is checked against before it is sent, and debited after. */
+    spend?: SpendGate;
   };
 }
 
@@ -63,6 +65,7 @@ export function contextHooks(turn: TurnContext): EngineHooks {
               summarizeMessages(summarizer.languageModel, folded, {
                 summarizerContextTokens: getModelByString(summarizer.model)?.limits.context,
                 onUsage: (usage, llmMs) => summarizer.onUsage(usage, llmMs),
+                ...(summarizer.spend ? { spend: summarizer.spend } : {}),
                 ...(signal ? { signal } : {}),
               }),
           }),

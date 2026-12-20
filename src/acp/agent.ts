@@ -265,10 +265,13 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
             maxInputTokens: settings.maxInputTokens,
             maxOutputTokens: settings.maxOutputTokens,
             // A summary is a model call of the session, so the grant pays for it too.
-            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage, llmMs) => {
-              calls.push({ model, purpose: "summary", usage, llmMs });
-              session.grant?.debit(usage);
-            }),
+            summarizer: summarizerOf(
+              settings,
+              languageModel,
+              resolve,
+              (model, usage, llmMs) => calls.push({ model, purpose: "summary", usage, llmMs }),
+              session.grant,
+            ),
           }),
         };
         const engine = new AgentEngine(
@@ -488,6 +491,7 @@ function summarizerOf(
   languageModel: LanguageModelV4,
   resolveModel: (model: string) => LanguageModelV4,
   onUsage: (model: string, usage: TokenUsage, llmMs: number) => void,
+  grant: SpendGate | undefined,
 ): TurnContext["summarizer"] {
   if (settings.compaction === false) return undefined;
   const model = settings.compaction?.model ?? settings.model;
@@ -495,6 +499,7 @@ function summarizerOf(
     model,
     languageModel: model === settings.model ? languageModel : resolveModel(model),
     onUsage: (usage, llmMs) => onUsage(model, usage, llmMs),
+    ...(grant ? { spend: grant } : {}),
   };
 }
 

@@ -610,26 +610,31 @@ describe("the agent under a token grant", () => {
     s.close();
   });
 
+  // The fold's transcript is estimated at about 41,000 tokens.
+  const foldSession = (
+    main: ReturnType<typeof recording>,
+    summarizer: ReturnType<typeof recording>,
+    runTokenGrant: number,
+  ) =>
+    session((id) => (id === "anthropic:claude-haiku-4-5" ? summarizer.model : main.model), {
+      [SESSION_META_KEY]: {
+        ...OVER_BUDGET,
+        history: longHistory(),
+        compaction: { model: "anthropic:claude-haiku-4-5" },
+        runTokenGrant,
+      },
+    });
+
   test("debits a mid-turn summary from the grant", async () => {
-    // The first call spends 5,020 and the summary 12,300. Counting the summary,
-    // 2,680 of the 20,000 grant is left, too little for the second call's
-    // projected 5,000 input; without it, 14,980 would be.
+    // The first call spends 5,020 and the summary 50,300. Counting the summary,
+    // 4,680 of the 60,000 grant is left, too little for the second call's
+    // projected 5,000 input; without it, 54,980 would be.
     const main = recording(toolTurn(), [turnUsage(5_000, 20), turnUsage(3_000, 10)]);
     const summarizer = recording(
       [{ text: "summary of earlier exchanges" }],
-      [turnUsage(12_000, 300)],
+      [turnUsage(50_000, 300)],
     );
-    const s = await session(
-      (id) => (id === "anthropic:claude-haiku-4-5" ? summarizer.model : main.model),
-      {
-        [SESSION_META_KEY]: {
-          ...OVER_BUDGET,
-          history: longHistory(),
-          compaction: { model: "anthropic:claude-haiku-4-5" },
-          runTokenGrant: 20_000,
-        },
-      },
-    );
+    const s = await foldSession(main, summarizer, 60_000);
     const response = await s.prompt("Where is order 8812?");
     const usage = response._meta?.[USAGE_META_KEY] as TurnUsage;
 
@@ -637,6 +642,20 @@ describe("the agent under a token grant", () => {
     expect(usage.calls.map((c) => c.purpose)).toEqual(["turn", "summary"]);
     expect(response._meta?.[STOP_REASON_META_KEY]).toBe("spend_limit");
     expect(main.prompts.length).toBe(1);
+    s.close();
+  });
+
+  test("never sends a summary the grant cannot pay for, and windows instead", async () => {
+    // After the first call 39,980 of the 45,000 grant is left: less than the
+    // fold's transcript, enough for the second call's projected 5,000 input.
+    const main = recording(toolTurn(), [turnUsage(5_000, 20), turnUsage(3_000, 10)]);
+    const summarizer = recording([{ text: "summary of earlier exchanges" }]);
+    const s = await foldSession(main, summarizer, 45_000);
+    const response = await s.prompt("Where is order 8812?");
+
+    expect(summarizer.prompts.length).toBe(0);
+    expect(response._meta?.[STOP_REASON_META_KEY]).toBe("complete");
+    expect(main.prompts.length).toBe(2);
     s.close();
   });
 

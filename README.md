@@ -184,7 +184,9 @@ The system prompt and model access go by ACP's own fields (above). A session tha
 call of the session counts against it, input and output, its mid-turn summaries included. The agent
 sends each call with its output clamped to what the grant has left, adds the final-step reminder to
 the call before the one the grant could not pay for, so the model writes its answer, and ends the
-turn with stop reason `spend_limit` instead of sending a call that would pass it. The gateway's own
+turn with stop reason `spend_limit` instead of sending a call that would pass it. A summary is held
+to the grant the same way: clamped to what is left, and skipped, with older history windowed out
+instead, when the grant cannot pay for it. The gateway's own
 refusal stays the backstop: a call's input is projected before it is sent, and can come in larger.
 
 `history` is a JSON array of [AI SDK](https://ai-sdk.dev) `LanguageModelV4Message`s, with a file
