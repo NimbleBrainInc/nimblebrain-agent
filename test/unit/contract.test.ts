@@ -66,4 +66,11 @@ describe("the contract document", () => {
     expect(options({ maxIterations: 0 })).toBe(false);
     expect(options({ compaction: true })).toBe(false);
   });
+
+  test("takes a token grant of at least one whole token", () => {
+    const options = compiled()("SessionOptions");
+    expect(options({ runTokenGrant: 120_000 })).toBe(true);
+    expect(options({ runTokenGrant: 0 })).toBe(false);
+    expect(options({ runTokenGrant: 1.5 })).toBe(false);
+  });
 });

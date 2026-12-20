@@ -26,10 +26,12 @@ import type {
 } from "@ai-sdk/provider";
 import { contextHooks, type TurnContext } from "../context/hooks.ts";
 import { AgentEngine } from "../engine/engine.ts";
+import { tokenGrantGate } from "../engine/token-grant.ts";
 import type {
   EngineConfig,
   EngineEvent,
   EventSink,
+  SpendGate,
   StopReason,
   ToolRouter,
 } from "../engine/types.ts";
@@ -76,6 +78,11 @@ interface AgentSession {
   history: LanguageModelV4Message[];
   /** The session's own model access; absent, the worker's key and endpoint. */
   access?: ModelAccess;
+  /**
+   * The session's token grant (`runTokenGrant`), debited by every model call of
+   * every turn, summaries included; absent when the client sent none.
+   */
+  grant?: SpendGate;
   /** The MCP servers the client named, whose headers are credentials a failure's text must not carry. */
   mcpServers: readonly acp.McpServer[];
   turn?: AbortController;
@@ -199,6 +206,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
           router,
           history: prior,
           ...(access ? { access } : {}),
+          ...grantOf(settings),
           mcpServers: ctx.params.mcpServers,
           ...(place ? { place } : {}),
         });
@@ -249,15 +257,18 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         const languageModel = resolve(settings.model);
         const config: EngineConfig = {
           ...engineConfigOf(settings, turn.signal),
+          ...(session.grant ? { spend: session.grant } : {}),
           hooks: contextHooks({
             model: settings.model,
             system: settings.system,
             tools,
             maxInputTokens: settings.maxInputTokens,
             maxOutputTokens: settings.maxOutputTokens,
-            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage, llmMs) =>
-              calls.push({ model, purpose: "summary", usage, llmMs }),
-            ),
+            // A summary is a model call of the session, so the grant pays for it too.
+            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage, llmMs) => {
+              calls.push({ model, purpose: "summary", usage, llmMs });
+              session.grant?.debit(usage);
+            }),
           }),
         };
         const engine = new AgentEngine(
@@ -462,6 +473,13 @@ function engineConfigOf(settings: SessionSettings, signal: AbortSignal): EngineC
     ...(settings.thinking ? { thinking: settings.thinking } : {}),
     signal,
   };
+}
+
+/** The session's token grant as a spend gate, when the client sent one. */
+function grantOf(settings: SessionSettings): { grant?: SpendGate } {
+  return settings.runTokenGrant !== undefined
+    ? { grant: tokenGrantGate(settings.runTokenGrant) }
+    : {};
 }
 
 /** Who writes the session's mid-turn folds, or nobody when it turned them off. */

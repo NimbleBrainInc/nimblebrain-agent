@@ -170,6 +170,7 @@ is optional; what is left out comes from the defaults above.
     "maxIterations": 25,
     "maxInputTokens": 200000,
     "maxOutputTokens": 8192,
+    "runTokenGrant": 120000,      // input + output tokens the session's model calls may spend (below)
     "thinking": { "mode": "effort", "effort": "medium", "source": "config" },
     "compaction": { "model": "anthropic:claude-haiku-4-5" }  // or false: never fold
   }
@@ -178,6 +179,13 @@ is optional; what is left out comes from the defaults above.
 
 The system prompt and model access go by ACP's own fields (above). A session that still sends
 `system`, `modelCredential`, `modelEndpoint` or `modelEndpoints` is refused with the field to use.
+
+`runTokenGrant` is for a host whose gateway holds the session to a grant of tokens: every model
+call of the session counts against it, input and output, its mid-turn summaries included. The agent
+sends each call with its output clamped to what the grant has left, adds the final-step reminder to
+the call before the one the grant could not pay for, so the model writes its answer, and ends the
+turn with stop reason `spend_limit` instead of sending a call that would pass it. The gateway's own
+refusal stays the backstop: a call's input is projected before it is sent, and can come in larger.
 
 `history` is a JSON array of [AI SDK](https://ai-sdk.dev) `LanguageModelV4Message`s, with a file
 part's bytes written as `{ "__nb_agent_bytes": "<base64>" }`. The turn's own message is the

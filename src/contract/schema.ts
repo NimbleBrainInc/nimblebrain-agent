@@ -108,6 +108,13 @@ export const SessionOptionsSchema = Type.Object(
     maxIterations: Type.Optional(Type.Integer({ minimum: 1 })),
     maxInputTokens: Type.Optional(Type.Integer({ minimum: 1 })),
     maxOutputTokens: Type.Optional(Type.Integer({ minimum: 1 })),
+    runTokenGrant: Type.Optional(
+      Type.Integer({
+        minimum: 1,
+        description:
+          "The input and output tokens every model call of the session may spend, summed, its summaries included. The host enforces the grant; the agent clamps a call's output to what is left, reminds the model on the call before the one the grant could not pay for, and ends the turn with stop reason `spend_limit` before passing it. Absent means no grant.",
+      }),
+    ),
     thinking: Type.Optional(ThinkingSchema),
     compaction: Type.Optional(
       Type.Union(

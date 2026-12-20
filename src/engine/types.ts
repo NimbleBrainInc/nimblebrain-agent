@@ -448,16 +448,24 @@ export interface SpendGate {
   /**
    * Before a model call: the largest output, at most `maxOutputTokens`, the
    * accounts can pay for alongside `inputTokens`, reserved against them until
-   * the call's `debit`. Refused, naming the account, when the input alone does
-   * not fit or the output allowed falls below `minOutputTokens`.
+   * the call's `debit`. Refused when the input alone does not fit or the output
+   * allowed falls below `minOutputTokens`, naming the account when the gate
+   * holds named accounts.
    */
   check(call: {
     inputTokens: number;
     maxOutputTokens: number;
     minOutputTokens: number;
-  }): { maxOutputTokens: number } | { accountId: string };
+  }): { maxOutputTokens: number } | { refused: true; accountId?: string };
   /** After the call: release its reservation and debit its actual usage from every account. */
   debit(actual: TokenUsage): void;
+  /**
+   * The tokens, input and output, the accounts can still pay for. When the
+   * gate answers it, a call that and one more of its size would not fit
+   * carries the final-step reminder, so the model writes its answer before
+   * `check` refuses the next call.
+   */
+  available?(): number;
 }
 
 /** Engine configuration per run. */
@@ -491,7 +499,8 @@ export interface EngineConfig {
    * `maxOutputTokens` clamped to what the accounts allow; a refusal ends the
    * run with stopReason `spend_limit`, naming the account, before the call is
    * sent. After each call the engine passes its actual usage to `debit`. The
-   * engine never reads what an account is. Absent means no account.
+   * engine never reads what an account is. Absent means no account. A grant
+   * of tokens the session holds is one such gate (`tokenGrantGate`).
    */
   spend?: SpendGate;
   /**
@@ -706,8 +715,8 @@ export type FinishReason = "stop" | "length" | "content-filter" | "tool-calls" |
  *                          `EngineConfig.maxRunInputTokens`
  *   - `spend_limit`      — the run's spend accounts (`EngineConfig.spend`)
  *                          cannot pay for the next model call's input and a
- *                          minimal output; the account is
- *                          `EngineResult.spendAccountId`
+ *                          minimal output; the account, when the gate
+ *                          names one, is `EngineResult.spendAccountId`
  *   - `length`           — last LLM call hit `maxOutputTokens` mid-turn
  *   - `content_filter`   — last LLM call was blocked by provider moderation
  *   - `error`            — last LLM call's finish reason was `error`
@@ -757,7 +766,10 @@ export interface EngineResult {
    * provider reported none.
    */
   finishReasonRaw?: string;
-  /** The account that stopped the run, when `stopReason` is `spend_limit`. */
+  /**
+   * The account that stopped the run, when `stopReason` is `spend_limit` and
+   * the gate names its accounts. A token grant names none.
+   */
   spendAccountId?: string;
 }
 

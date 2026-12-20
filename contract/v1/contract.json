@@ -253,6 +253,11 @@
           "minimum": 1,
           "type": "integer"
         },
+        "runTokenGrant": {
+          "minimum": 1,
+          "description": "The input and output tokens every model call of the session may spend, summed, its summaries included. The host enforces the grant; the agent clamps a call's output to what is left, reminds the model on the call before the one the grant could not pay for, and ends the turn with stop reason `spend_limit` before passing it. Absent means no grant.",
+          "type": "integer"
+        },
         "thinking": {
           "$ref": "#/$defs/Thinking"
         },
