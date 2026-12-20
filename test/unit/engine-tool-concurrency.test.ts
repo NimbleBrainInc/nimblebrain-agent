@@ -16,8 +16,18 @@ const config: EngineConfig = {
 
 const USER: LanguageModelV4Message[] = [{ role: "user", content: [{ type: "text", text: "go" }] }];
 
+/**
+ * A read-only tool. Calls in one message run concurrently only within a run of
+ * read-only calls (a write is a phase of its own), so the fan-out bound is
+ * measured on reads.
+ */
 function schema(name: string): ToolSchema {
-  return { name, description: name, inputSchema: { type: "object", properties: {} } };
+  return {
+    name,
+    description: name,
+    inputSchema: { type: "object", properties: {} },
+    annotations: { readOnlyHint: true },
+  };
 }
 
 function toolCall(id: string, toolName: string): LanguageModelV4ToolCall {
@@ -62,15 +72,13 @@ function twoTurnModel(calls: LanguageModelV4ToolCall[]) {
 
 describe("engine tool-call fan-out is bounded per source", () => {
   it("caps simultaneous calls to one source without serializing them", async () => {
-    // The production shape: the model emits a large batch of writes against a
+    // The production shape: the model emits a large batch of calls against a
     // single connector. Unbounded, all 25 hit that one server at once — and
     // because the source is shared, one rejection that trips transport recovery
     // takes the in-flight siblings down with it.
-    const tools = [schema("people__log_interaction")];
+    const tools = [schema("people__search")];
     const { router, peak } = trackingRouter(tools);
-    const calls = Array.from({ length: 25 }, (_, i) =>
-      toolCall(`c${i}`, "people__log_interaction"),
-    );
+    const calls = Array.from({ length: 25 }, (_, i) => toolCall(`c${i}`, "people__search"));
 
     const engine = new AgentEngine(twoTurnModel(calls), router, new NoopEventSink());
     await engine.run(config, "system", USER, tools);
@@ -91,11 +99,11 @@ describe("engine tool-call fan-out is bounded per source", () => {
     // Capacity belongs to the server being called, so sources are budgeted
     // independently: a batch touching three connectors must not serialize the
     // small groups behind the large one.
-    const tools = [schema("people__write"), schema("memory__note"), schema("web__fetch")];
+    const tools = [schema("people__get"), schema("memory__recall"), schema("web__fetch")];
     const { router, peak, order } = trackingRouter(tools);
     const calls = [
-      ...Array.from({ length: 20 }, (_, i) => toolCall(`p${i}`, "people__write")),
-      ...Array.from({ length: 3 }, (_, i) => toolCall(`m${i}`, "memory__note")),
+      ...Array.from({ length: 20 }, (_, i) => toolCall(`p${i}`, "people__get")),
+      ...Array.from({ length: 3 }, (_, i) => toolCall(`m${i}`, "memory__recall")),
       ...Array.from({ length: 2 }, (_, i) => toolCall(`w${i}`, "web__fetch")),
     ];
 
@@ -138,7 +146,7 @@ describe("engine tool-call fan-out is bounded per source", () => {
       await new Promise((resolve) => setTimeout(resolve, (5 - n) * 4));
       return { content: textContent("ok"), isError: false };
     };
-    const numbered = Array.from({ length: 5 }, (_, i) => schema(`people__write${i}`));
+    const numbered = Array.from({ length: 5 }, (_, i) => schema(`people__get${i}`));
     const router = new StaticToolRouter(numbered, execute);
     const calls = numbered.map((s, i) => toolCall(`c${i}`, s.name));
 
