@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type {
   LanguageModelV4,
@@ -7,7 +7,7 @@ import type {
   LanguageModelV4Usage,
 } from "@ai-sdk/provider";
 import Ajv2020 from "ajv/dist/2020.js";
-import { createAgent } from "../../src/acp/agent.ts";
+import { createAgent, UNANSWERED_TOOL_RESULTS_MARKER } from "../../src/acp/agent.ts";
 import {
   CONTRACT_META_KEY,
   CONTRACT_VERSION,
@@ -23,10 +23,11 @@ import {
   type TurnUsage,
   USAGE_META_KEY,
 } from "../../src/acp/session-options.ts";
-import type { ModelAccess, ModelResolver } from "../../src/model/resolve.ts";
+import { type ModelAccess, type ModelResolver, PROVIDERS } from "../../src/model/resolve.ts";
 import { log } from "../../src/observability/log.ts";
 import { type AcpStubMcp, acpStubMcp } from "../helpers/acp-stub-mcp.ts";
 import { createEchoModel, type EchoModelResponse } from "../helpers/echo-model.ts";
+import { itemsOf, useProviderWire, wireUserAfterTool } from "../helpers/provider-wire.ts";
 import { type StubMcp, startStubMcp } from "../helpers/stub-mcp.ts";
 
 // nimblebrain-agent as any ACP client sees it: a session, tools from the MCP servers the
@@ -640,6 +641,117 @@ describe("the agent's cancellation", () => {
     expect(usage.calls).toHaveLength(1);
     expect(usage.total).toMatchObject({ inputTokens: 900, outputTokens: 40 });
     expect(response.usage).toMatchObject({ inputTokens: 900, outputTokens: 40 });
+  });
+});
+
+describe("a prompt after a turn that ended on its tool results", () => {
+  const lookup = {
+    toolCalls: [{ toolCallId: "t1", toolName: "lookup_order", input: '{"orderId":"1"}' }],
+  };
+  /** The roles of a prompt's messages, in order. */
+  const roles = (prompt: LanguageModelV4Prompt | undefined) => (prompt ?? []).map((m) => m.role);
+
+  /** The second turn's prompt, after a first turn whose only step called a tool. */
+  async function afterStepLimit(): Promise<LanguageModelV4Prompt> {
+    const { model, prompts } = recording([lookup, { text: "answered" }]);
+    const s = await session(model, { [SESSION_META_KEY]: { maxIterations: 1 } });
+    const first = await s.prompt("one");
+    expect(first._meta?.[STOP_REASON_META_KEY]).toBe("max_iterations");
+    await s.prompt("two");
+    s.close();
+    return prompts[1] ?? [];
+  }
+
+  test("follows a marker that closes them, not the tool message itself", async () => {
+    const prompt = await afterStepLimit();
+    expect(roles(prompt)).toEqual(["system", "user", "assistant", "tool", "assistant", "user"]);
+    expect(prompt[4]).toEqual({
+      role: "assistant",
+      content: [{ type: "text", text: UNANSWERED_TOOL_RESULTS_MARKER }],
+    });
+  });
+
+  test("after a cancel while the model answers them, follows the marker", async () => {
+    const { model: echo, prompts } = recording([lookup, { text: "answered" }]);
+    let cancel: (() => void) | undefined;
+    let calls = 0;
+    // The call that would answer the tool results is cancelled before it returns.
+    const model: LanguageModelV4 = {
+      ...echo,
+      async doStream(options) {
+        if (++calls !== 2) return echo.doStream(options);
+        cancel?.();
+        await new Promise((resolve) => options.abortSignal?.addEventListener("abort", resolve));
+        throw new DOMException("The operation was aborted.", "AbortError");
+      },
+    };
+    const s = await session(model);
+    cancel = () =>
+      void s.agent.notify(acp.methods.agent.session.cancel, { sessionId: s.sessionId });
+    expect((await s.prompt("one")).stopReason).toBe("cancelled");
+    await s.prompt("two");
+    s.close();
+    expect(roles(prompts.at(-1))).toEqual([
+      "system",
+      "user",
+      "assistant",
+      "tool",
+      "assistant",
+      "user",
+    ]);
+  });
+
+  test("after a host's history that ends on tool results, follows the marker", async () => {
+    const { model, prompts } = recording([{ text: "answered" }]);
+    const s = await session(model, {
+      [SESSION_META_KEY]: {
+        history: encodeMessages([
+          { role: "user", content: [{ type: "text", text: "earlier" }] },
+          {
+            role: "assistant",
+            content: [{ type: "tool-call", toolCallId: "t0", toolName: "lookup_order", input: {} }],
+          },
+          {
+            role: "tool",
+            content: [
+              {
+                type: "tool-result",
+                toolCallId: "t0",
+                toolName: "lookup_order",
+                output: { type: "text", value: "shipped" },
+              },
+            ],
+          },
+        ]),
+      },
+    });
+    await s.prompt("now");
+    s.close();
+    expect(roles(prompts[0])).toEqual(["system", "user", "assistant", "tool", "assistant", "user"]);
+  });
+
+  test("after a turn that answered, gets no marker", async () => {
+    const { model, prompts } = recording([lookup, { text: "first answer" }, { text: "second" }]);
+    const s = await session(model);
+    await s.prompt("one");
+    await s.prompt("two");
+    s.close();
+    expect(JSON.stringify(prompts.at(-1))).not.toContain(UNANSWERED_TOOL_RESULTS_MARKER);
+  });
+
+  describe("on every provider's wire", () => {
+    const wireBody = useProviderWire();
+    let prompt: LanguageModelV4Prompt;
+    beforeAll(async () => {
+      prompt = await afterStepLimit();
+    });
+
+    test.each([...PROVIDERS])("%s: no user message directly after a tool message", async (p) => {
+      const items = itemsOf(await wireBody(p, prompt));
+      expect(items.length).toBeGreaterThan(0);
+      expect(wireUserAfterTool(items)).toBe(-1);
+      expect(JSON.stringify(items)).toContain(UNANSWERED_TOOL_RESULTS_MARKER);
+    });
   });
 });
 
