@@ -237,30 +237,6 @@ function longHistory(): string {
 const OVER_BUDGET = { maxInputTokens: 20_000, maxOutputTokens: 1_000 };
 
 describe("the agent's usage report", () => {
-  test("reports no time to first token for a call that streamed no output part", async () => {
-    const echo = createEchoModel({ responses: [{ text: "dropped" }] });
-    const model: LanguageModelV4 = {
-      ...echo,
-      async doStream(options) {
-        const result = await echo.doStream(options);
-        const stream = result.stream.pipeThrough(
-          new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
-            transform(part, controller) {
-              if (!part.type.startsWith("text-")) controller.enqueue(part);
-            },
-          }),
-        );
-        return { ...result, stream };
-      },
-    };
-    const s = await session(model);
-    const response = await s.prompt("Say nothing.");
-    const usage = response._meta?.[USAGE_META_KEY] as TurnUsage;
-
-    expect(usage.calls).toHaveLength(1);
-    expect(usage.calls[0]?.ttftMs).toBeUndefined();
-  });
-
   test("reports every model call of the turn, its cache-write TTL split, and their total", async () => {
     const { model } = recording(
       [
@@ -295,7 +271,6 @@ describe("the agent's usage report", () => {
         model: DEFAULTS.model,
         purpose: "turn",
         llmMs: expect.any(Number),
-        ttftMs: expect.any(Number),
         usage: {
           inputTokens: 1_000,
           outputTokens: 50,
@@ -309,7 +284,6 @@ describe("the agent's usage report", () => {
         model: DEFAULTS.model,
         purpose: "turn",
         llmMs: expect.any(Number),
-        ttftMs: expect.any(Number),
         usage: {
           inputTokens: 1_020,
           outputTokens: 30,

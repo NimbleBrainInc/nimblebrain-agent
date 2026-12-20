@@ -152,13 +152,6 @@ export const ModelCallUsageSchema = Type.Object(
       minimum: 0,
       description: "The call's wall time in milliseconds, its retries included.",
     }),
-    ttftMs: Type.Optional(
-      Type.Number({
-        minimum: 0,
-        description:
-          "Milliseconds from the successful attempt's stream start to its first output part. Absent when the call streamed no output part, and on a summary.",
-      }),
-    ),
   },
   { $id: "ModelCallUsage", description: "One model call of a turn." },
 );
@@ -373,7 +366,6 @@ export interface ModelCallUsage {
   purpose: "turn" | "summary";
   usage: TokenUsage;
   llmMs: number;
-  ttftMs?: number;
 }
 export interface TurnUsage {
   calls: ModelCallUsage[];

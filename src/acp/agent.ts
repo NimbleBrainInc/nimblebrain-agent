@@ -230,9 +230,6 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
               purpose: "turn",
               usage: event.data.usage,
               llmMs: event.data.llmMs,
-              ...(typeof event.data.ttftMs === "number"
-                ? { ttftMs: Math.round(event.data.ttftMs) }
-                : {}),
             });
           }
         },
