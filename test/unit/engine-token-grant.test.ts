@@ -1,9 +1,16 @@
 import { describe, expect, it } from "bun:test";
 import { StaticToolRouter } from "../../src/adapters/static-router.ts";
+import { summarizeMessages } from "../../src/conversation/compaction.ts";
 import { textContent } from "../../src/engine/content-helpers.ts";
 import { AgentEngine } from "../../src/engine/engine.ts";
 import { tokenGrantGate } from "../../src/engine/token-grant.ts";
-import type { EngineConfig, EngineEvent, ToolResult, ToolSchema } from "../../src/engine/types.ts";
+import type {
+  EngineConfig,
+  EngineEvent,
+  SpendGate,
+  ToolResult,
+  ToolSchema,
+} from "../../src/engine/types.ts";
 import { createMockModel } from "../helpers/mock-model.ts";
 
 const baseConfig: EngineConfig = {
@@ -156,5 +163,18 @@ describe("tokenGrantGate", () => {
     expect(
       gate.check({ inputTokens: 2_300, maxOutputTokens: 4_000, minOutputTokens: 256 }),
     ).toEqual({ refused: true });
+  });
+});
+
+describe("summarizeMessages under a spend gate", () => {
+  it("sends the summary with the output ceiling the gate allows", async () => {
+    const sent: (number | undefined)[] = [];
+    const model = createMockModel((callOpts) => {
+      sent.push(callOpts.maxOutputTokens);
+      return { content: [{ type: "text", text: "summary" }], inputTokens: 100, outputTokens: 50 };
+    });
+    const spend: SpendGate = { check: () => ({ maxOutputTokens: 300 }), debit: () => {} };
+    await summarizeMessages(model, [{ role: "user", content: "hello" }], { spend });
+    expect(sent).toEqual([300]);
   });
 });
