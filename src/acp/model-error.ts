@@ -3,7 +3,8 @@
  *
  * A turn that failed on a model call carries what the provider answered, so a
  * client can tell a refusal it understands (a spent budget, a provider's rate
- * limit) from a crash: the call's HTTP status and the provider's own words, and
+ * limit, a refused key) from a crash: the call's HTTP status, the provider's own
+ * words and, when the provider refused the call's key, `kind: "auth"`, and
  * the turn's usage until then, since the calls before the failed one were made
  * and billed. Any other failure carries its own message, so the client can say
  * why it failed. Either text can echo a credential, so every credential the
@@ -12,6 +13,7 @@
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { ModelCallFailure } from "../contract/schema.ts";
+import { isKeyRefusal } from "../model/provider-error.ts";
 import type { ModelAccess } from "../model/resolve.ts";
 import { MODEL_ERROR_KEY, type TurnUsage, USAGE_META_KEY } from "./session-options.ts";
 
@@ -31,7 +33,10 @@ const SECRET_VAR = /KEY|TOKEN|SECRET|PASSWORD/i;
  */
 const MIN_GUESSED_SECRET_CHARS = 8;
 
-/** What a failed model call reported: its HTTP status and the provider's reason. */
+/** The failure's `kind` when the provider refused the call's key, whichever form it refused in. */
+export const KEY_REFUSAL_KIND = "auth";
+
+/** What a failed model call reported: its HTTP status, the provider's reason, and its kind. */
 export type { ModelCallFailure };
 
 /**
@@ -70,7 +75,11 @@ export function modelCallError(
   const status = statusOf(err);
   if (status === undefined) return undefined;
   const reason = reasonOf(err, credentials);
-  const failure: ModelCallFailure = { status, ...(reason ? { reason } : {}) };
+  const failure: ModelCallFailure = {
+    status,
+    ...(reason ? { reason } : {}),
+    ...(isKeyRefusal(err) ? { kind: KEY_REFUSAL_KIND } : {}),
+  };
   return acp.RequestError.internalError(
     { [MODEL_ERROR_KEY]: failure, [USAGE_META_KEY]: usage },
     `model call failed with status ${status}${reason ? `: ${reason}` : ""}`,
