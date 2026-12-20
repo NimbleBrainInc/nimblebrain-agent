@@ -1702,7 +1702,8 @@ export class AgentEngine {
         const historyContent = normalizeForReplay(response.content);
         history.push({ role: "assistant", content: historyContent });
 
-        // 5. Execute tools in PARALLEL (sync + task-augmented concurrently, §13)
+        // 5. Execute tools in ordered phases: consecutive reads run together,
+        // each write runs alone, in model order (see orderPhases).
         const toolExecContext: ToolExecContext = {
           config,
           runId,
@@ -1717,10 +1718,10 @@ export class AgentEngine {
         };
         const toolResults = await this.executeToolCallsBounded(toolCalls, toolExecContext);
 
-        // Build result arrays from parallel results. `modelOutput` is the
-        // already-bounded text the model sees (computed once, during execution,
-        // and persisted on tool.done) — so the live prompt and the replayed
-        // prompt carry the identical bounded result.
+        // Build result arrays from the results, kept in call order.
+        // `modelOutput` is the already-bounded text the model sees (computed
+        // once, during execution, and persisted on tool.done) — so the live
+        // prompt and the replayed prompt carry the identical bounded result.
         const { toolResultParts, toolCallRecords } = buildToolResults(toolResults);
         allToolCalls.push(...toolCallRecords);
 
