@@ -352,11 +352,6 @@
           "minimum": 0,
           "description": "The call's wall time in milliseconds, its retries included.",
           "type": "number"
-        },
-        "ttftMs": {
-          "minimum": 0,
-          "description": "Milliseconds from the successful attempt's stream start to its first output part. Absent when the call streamed no output part, and on a summary.",
-          "type": "number"
         }
       }
     },
