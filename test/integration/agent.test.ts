@@ -798,6 +798,49 @@ describe("a prompt after a turn that ended on its tool results", () => {
     expect(roles(prompts[0])).toEqual(["system", "user", "assistant", "tool", "assistant", "user"]);
   });
 
+  test.each(["neither", "only B"])("fills missing results when %s arrived", async (received) => {
+    const partial = received === "only B";
+    const { model, prompts } = recording([{ text: "answered" }]);
+    const calls = ["a", "b"].map((toolCallId) => ({
+      type: "tool-call" as const,
+      toolCallId,
+      toolName: "lookup_order",
+      input: {},
+    }));
+    const b = {
+      type: "tool-result" as const,
+      toolCallId: "b",
+      toolName: "lookup_order",
+      output: { type: "text" as const, value: "shipped" },
+    };
+    const history: LanguageModelV4Prompt = [
+      { role: "user", content: [{ type: "text", text: "earlier" }] },
+      { role: "assistant", content: calls },
+    ];
+    if (partial) history.push({ role: "tool", content: [b] });
+    const s = await session(model, { [SESSION_META_KEY]: { history: encodeMessages(history) } });
+    await s.prompt("now");
+    s.close();
+
+    const prompt = prompts[0];
+    expect(roles(prompt)).toEqual(["system", "user", "assistant", "tool", "assistant", "user"]);
+    const missing = (toolCallId: string) => ({
+      type: "tool-result",
+      toolCallId,
+      toolName: "lookup_order",
+      output: { type: "error-text", value: expect.any(String) },
+    });
+    expect(prompt?.[3]).toMatchObject({
+      role: "tool",
+      content: partial ? [b, missing("a")] : [missing("a"), missing("b")],
+    });
+    expect(prompt?.[4]).toEqual({
+      role: "assistant",
+      content: [{ type: "text", text: UNANSWERED_TOOL_RESULTS_MARKER }],
+    });
+    expect(mcp?.calls).toEqual([]);
+  });
+
   test("after a turn that answered, gets no marker", async () => {
     const { model, prompts } = recording([lookup, { text: "first answer" }, { text: "second" }]);
     const s = await session(model);

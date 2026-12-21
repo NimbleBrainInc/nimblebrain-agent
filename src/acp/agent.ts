@@ -23,6 +23,7 @@ import type {
   LanguageModelV4Message,
   LanguageModelV4Reasoning,
   LanguageModelV4ReasoningPart,
+  LanguageModelV4ToolResultPart,
 } from "@ai-sdk/provider";
 import { contextHooks, type TurnContext } from "../context/hooks.ts";
 import { AgentEngine } from "../engine/engine.ts";
@@ -622,6 +623,44 @@ export const UNANSWERED_TOOL_RESULTS_MARKER =
   "[Previous turn ended after its tool calls, without a final response.]";
 
 /**
+ * A cancellation between phases can leave some or all calls without a
+ * tool.done event. Only inspect this last batch: IDs can recur in earlier
+ * turns. A missing result does not prove the tool had no side effects.
+ */
+function missingToolResults(history: LanguageModelV4Message[]): LanguageModelV4ToolResultPart[] {
+  const index = history.findLastIndex((message) => message.role !== "tool");
+  const assistant = history[index];
+  if (assistant?.role !== "assistant") return [];
+  const answered = new Set(
+    assistant.content.filter((part) => part.type === "tool-result").map((part) => part.toolCallId),
+  );
+  for (const message of history.slice(index + 1)) {
+    if (message.role !== "tool") continue;
+    for (const part of message.content) {
+      if (part.type !== "tool-result") return []; // An approval is not a cancelled call.
+      answered.add(part.toolCallId);
+    }
+  }
+  const missing: LanguageModelV4ToolResultPart[] = [];
+  for (const part of assistant.content) {
+    if (part.type !== "tool-call" || part.providerExecuted || answered.has(part.toolCallId))
+      continue;
+    answered.add(part.toolCallId);
+    missing.push({
+      type: "tool-result",
+      toolCallId: part.toolCallId,
+      toolName: part.toolName,
+      output: {
+        type: "error-text",
+        value:
+          "The previous turn ended without a recorded result. Check for side effects before retrying.",
+      },
+    });
+  }
+  return missing;
+}
+
+/**
  * Close a history that ends on tool results with an assistant message saying
  * so, before a prompt is appended to it. A turn ends there when it stops after
  * its tools ran and before the model answered them: a cancel, a failed model
@@ -632,6 +671,15 @@ export const UNANSWERED_TOOL_RESULTS_MARKER =
  * tells the model those results went unanswered.
  */
 export function closeUnansweredToolResults(history: LanguageModelV4Message[]): void {
+  const missing = missingToolResults(history);
+  if (missing.length) {
+    const last = history.at(-1);
+    if (last?.role === "tool") {
+      history[history.length - 1] = { ...last, content: [...last.content, ...missing] };
+    } else {
+      history.push({ role: "tool", content: missing });
+    }
+  }
   if (history.at(-1)?.role !== "tool") return;
   history.push({
     role: "assistant",
