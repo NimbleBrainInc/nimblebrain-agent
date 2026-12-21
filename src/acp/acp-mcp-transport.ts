@@ -21,8 +21,24 @@ type McpAnswer =
   | { result: Record<string, unknown> }
   | { error: { code: number; message: string; data?: unknown } };
 
-export function acpMcpTransport(client: acp.AgentContext, serverId: string): Transport {
+export function acpMcpTransport(
+  client: acp.AgentContext,
+  serverId: string,
+  /**
+   * The ACP session id once the session is open. Carrying `sessionId` in
+   * `mcp/message` params routes in-turn tool calls onto the session's SSE
+   * stream alongside `session/update`, keeping them ordered behind streamed
+   * text and thinking chunks. Returning `undefined` during `session/new` keeps
+   * the initial handshake on the connection stream before the session stream
+   * opens.
+   */
+  sessionId?: () => string | undefined,
+): Transport {
   const inFlight = new Map<string, AbortController>();
+  const scope = () => {
+    const id = sessionId?.();
+    return id !== undefined ? { sessionId: id } : {};
+  };
   const transport: Transport = {
     async start() {},
     async close() {
@@ -40,7 +56,7 @@ export function acpMcpTransport(client: acp.AgentContext, serverId: string): Tra
           inFlight.get(String(requestId))?.abort();
           return;
         }
-        await client.notify(MCP_MESSAGE, { serverId, method: message.method, params });
+        await client.notify(MCP_MESSAGE, { ...scope(), serverId, method: message.method, params });
         return;
       }
       const { id } = message;
@@ -51,7 +67,7 @@ export function acpMcpTransport(client: acp.AgentContext, serverId: string): Tra
       void client
         .request<McpAnswer>(
           MCP_MESSAGE,
-          { serverId, requestId, method: message.method, params },
+          { ...scope(), serverId, requestId, method: message.method, params },
           { cancellationSignal: controller.signal },
         )
         .then((answer) =>

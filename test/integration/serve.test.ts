@@ -3,7 +3,8 @@ import { generateKeyPairSync, type KeyObject, sign } from "node:crypto";
 import { createHttpStream } from "@agentclientprotocol/sdk/experimental/http-client";
 import * as acp from "@agentclientprotocol/sdk/unstable";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import type { SessionSettings } from "../../src/acp/session-options.ts";
+import { MCP_MESSAGE } from "../../src/acp/acp-mcp-transport.ts";
+import { PROVIDER_METADATA_META_KEY, type SessionSettings } from "../../src/acp/session-options.ts";
 import type { ModelAccess } from "../../src/model/resolve.ts";
 import { CONNECTION_AUDIENCE, createConnectionAuth } from "../../src/serve/connection-auth.ts";
 import {
@@ -206,6 +207,114 @@ describe("nimblebrain-agent serve", () => {
         { hostname: "0.0.0.0", port: 0, auth: null, drainMs: 1 },
       ),
     ).rejects.toThrow(/only loopback/);
+  });
+
+  test("mcp/message tool calls over Streamable HTTP carry sessionId and arrive after streamed updates", async () => {
+    const signature = { anthropic: { signature: "sig_1" } };
+    const { url, token } = await start(() =>
+      createEchoModel({
+        responses: [
+          {
+            reasoning: "Thinking before calling.",
+            reasoningProviderMetadata: signature,
+            text: "Checking.",
+            toolCalls: [{ toolCallId: "tc_1", toolName: "lookup", input: '{"id":"1"}' }],
+          },
+          {
+            reasoning: "Thinking after result.",
+            reasoningProviderMetadata: { anthropic: { signature: "sig_2" } },
+            text: "Done.",
+          },
+        ],
+      }),
+    );
+
+    const timeline: string[] = [];
+    const seenSessionIds: Record<string, string | undefined> = {};
+    const connection = acp
+      .client({ name: "runtime" })
+      .onNotification(acp.methods.client.session.update, (ctx) => {
+        const u = ctx.params.update;
+        if (u.sessionUpdate === "agent_thought_chunk") {
+          const closing = u._meta?.[PROVIDER_METADATA_META_KEY] !== undefined;
+          timeline.push(
+            closing
+              ? "thought:close"
+              : `thought:${u.content.type === "text" ? u.content.text : ""}`,
+          );
+        } else if (u.sessionUpdate === "agent_message_chunk") {
+          timeline.push(`text:${u.content.type === "text" ? u.content.text : ""}`);
+        }
+      })
+      .onRequest(
+        MCP_MESSAGE,
+        (raw) => raw as { sessionId?: string; method: string },
+        (ctx) => {
+          const p = ctx.params;
+          seenSessionIds[p.method] = p.sessionId;
+          if (p.method === "initialize") {
+            return {
+              result: {
+                protocolVersion: "2025-03-26",
+                capabilities: { tools: {} },
+                serverInfo: { name: "proj", version: "1" },
+              },
+            };
+          }
+          if (p.method === "tools/list") {
+            return {
+              result: {
+                tools: [
+                  {
+                    name: "lookup",
+                    description: "lookup",
+                    inputSchema: { type: "object", properties: { id: { type: "string" } } },
+                  },
+                ],
+              },
+            };
+          }
+          if (p.method === "tools/call") {
+            timeline.push("mcp:tools/call");
+            return { result: { content: [{ type: "text", text: "ok" }] } };
+          }
+          return { result: {} };
+        },
+      )
+      .onNotification(
+        MCP_MESSAGE,
+        (raw) => raw,
+        () => {},
+      )
+      .connect(createHttpStream(url, { headers: { authorization: `Bearer ${token}` } }));
+
+    try {
+      await connection.agent.request(acp.methods.agent.initialize, {
+        protocolVersion: acp.PROTOCOL_VERSION,
+      });
+      const { sessionId } = await connection.agent.request(acp.methods.agent.session.new, {
+        cwd: "/",
+        mcpServers: [{ type: "acp", name: "proj", serverId: "srv_1" }],
+      });
+      expect(seenSessionIds.initialize).toBeUndefined();
+      expect(seenSessionIds["tools/list"]).toBeUndefined();
+
+      const res = await connection.agent.request(acp.methods.agent.session.prompt, {
+        sessionId,
+        prompt: [{ type: "text", text: "go" }],
+      });
+      expect(res.stopReason).toBe("end_turn");
+      expect(seenSessionIds["tools/call"]).toBe(sessionId);
+
+      const callAt = timeline.indexOf("mcp:tools/call");
+      const closeAt = timeline.indexOf("thought:close");
+      const textAt = timeline.findIndex((e) => e.startsWith("text:") && e.includes("Checking"));
+      expect(closeAt).toBeGreaterThanOrEqual(0);
+      expect(textAt).toBeGreaterThan(closeAt);
+      expect(callAt).toBeGreaterThan(textAt);
+    } finally {
+      connection.close();
+    }
   });
 });
 

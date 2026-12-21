@@ -183,8 +183,9 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         const settings: SessionSettings = { ...opts.defaults, ...overrides };
         const system = systemOf(ctx.params.systemPrompt, opts.defaults.system);
         if (system !== undefined) settings.system = system;
+        let sessionId: string | undefined;
         router = await connectMcpToolRouter(
-          ctx.params.mcpServers.map((server) => reachable(server, ctx.client)),
+          ctx.params.mcpServers.map((server) => reachable(server, ctx.client, () => sessionId)),
         ).catch((err: unknown) => {
           const failed = agentError(err, credentialsOf(access, env, ctx.params.mcpServers));
           log.warn("[acp] session not opened", { ...failureOf(err), reason: failed.message });
@@ -194,7 +195,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
           // The connection closed while the session opened: nothing will close the session.
           throw acp.RequestError.internalError(undefined, "the connection closed");
         }
-        const sessionId = crypto.randomUUID();
+        sessionId = crypto.randomUUID();
         const prior = history ? decodeMessages(history) : [];
         logSessionOpened(sessionId, settings, {
           mcpServers: ctx.params.mcpServers.length,
@@ -522,11 +523,15 @@ function acpUsage(usage: TokenUsage): acp.Usage {
 }
 
 /** How to reach one MCP server the client named: over HTTP, or over this connection (`acp`). */
-function reachable(server: acp.McpServer, client: acp.AgentContext): ReachableMcpServer {
+function reachable(
+  server: acp.McpServer,
+  client: acp.AgentContext,
+  sessionId?: () => string | undefined,
+): ReachableMcpServer {
   if ("type" in server && server.type === "http") return httpMcpServer(server);
   if ("type" in server && server.type === "acp") {
     const { serverId } = server;
-    return { name: server.name, transport: () => acpMcpTransport(client, serverId) };
+    return { name: server.name, transport: () => acpMcpTransport(client, serverId, sessionId) };
   }
   throw acp.RequestError.invalidParams(
     undefined,
