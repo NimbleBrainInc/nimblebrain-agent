@@ -67,10 +67,10 @@ describe("the contract document", () => {
     expect(options({ compaction: true })).toBe(false);
   });
 
-  test("takes a token grant of at least one whole token", () => {
+  test("takes a token budget of at least one whole token", () => {
     const options = compiled()("SessionOptions");
-    expect(options({ runTokenGrant: 120_000 })).toBe(true);
-    expect(options({ runTokenGrant: 0 })).toBe(false);
-    expect(options({ runTokenGrant: 1.5 })).toBe(false);
+    expect(options({ tokenBudget: 120_000 })).toBe(true);
+    expect(options({ tokenBudget: 0 })).toBe(false);
+    expect(options({ tokenBudget: 1.5 })).toBe(false);
   });
 });

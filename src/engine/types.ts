@@ -499,8 +499,8 @@ export interface EngineConfig {
    * `maxOutputTokens` clamped to what the accounts allow; a refusal ends the
    * run with stopReason `spend_limit`, naming the account, before the call is
    * sent. After each call the engine passes its actual usage to `debit`. The
-   * engine never reads what an account is. Absent means no account. A grant
-   * of tokens the session holds is one such gate (`tokenGrantGate`).
+   * engine never reads what an account is. Absent means no account. A token
+   * budget the session holds is one such gate (`tokenBudgetGate`).
    */
   spend?: SpendGate;
   /**
@@ -768,7 +768,7 @@ export interface EngineResult {
   finishReasonRaw?: string;
   /**
    * The account that stopped the run, when `stopReason` is `spend_limit` and
-   * the gate names its accounts. A token grant names none.
+   * the gate names its accounts. A token budget names none.
    */
   spendAccountId?: string;
 }

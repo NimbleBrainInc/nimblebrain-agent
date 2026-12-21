@@ -26,7 +26,7 @@ import type {
 } from "@ai-sdk/provider";
 import { contextHooks, type TurnContext } from "../context/hooks.ts";
 import { AgentEngine } from "../engine/engine.ts";
-import { tokenGrantGate } from "../engine/token-grant.ts";
+import { tokenBudgetGate } from "../engine/token-budget.ts";
 import type {
   EngineConfig,
   EngineEvent,
@@ -79,10 +79,10 @@ interface AgentSession {
   /** The session's own model access; absent, the worker's key and endpoint. */
   access?: ModelAccess;
   /**
-   * The session's token grant (`runTokenGrant`), debited by every model call of
+   * The session's token budget (`tokenBudget`), debited by every model call of
    * every turn, summaries included; absent when the client sent none.
    */
-  grant?: SpendGate;
+  tokenBudget?: SpendGate;
   /** The MCP servers the client named, whose headers are credentials a failure's text must not carry. */
   mcpServers: readonly acp.McpServer[];
   turn?: AbortController;
@@ -206,7 +206,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
           router,
           history: prior,
           ...(access ? { access } : {}),
-          ...grantOf(settings),
+          ...tokenBudgetOf(settings),
           mcpServers: ctx.params.mcpServers,
           ...(place ? { place } : {}),
         });
@@ -257,20 +257,20 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         const languageModel = resolve(settings.model);
         const config: EngineConfig = {
           ...engineConfigOf(settings, turn.signal),
-          ...(session.grant ? { spend: session.grant } : {}),
+          ...(session.tokenBudget ? { spend: session.tokenBudget } : {}),
           hooks: contextHooks({
             model: settings.model,
             system: settings.system,
             tools,
             maxInputTokens: settings.maxInputTokens,
             maxOutputTokens: settings.maxOutputTokens,
-            // A summary is a model call of the session, so the grant pays for it too.
+            // A summary is a model call of the session, so the budget pays for it too.
             summarizer: summarizerOf(
               settings,
               languageModel,
               resolve,
               (model, usage, llmMs) => calls.push({ model, purpose: "summary", usage, llmMs }),
-              session.grant,
+              session.tokenBudget,
             ),
           }),
         };
@@ -478,10 +478,10 @@ function engineConfigOf(settings: SessionSettings, signal: AbortSignal): EngineC
   };
 }
 
-/** The session's token grant as a spend gate, when the client sent one. */
-function grantOf(settings: SessionSettings): { grant?: SpendGate } {
-  return settings.runTokenGrant !== undefined
-    ? { grant: tokenGrantGate(settings.runTokenGrant) }
+/** The session's token budget as a spend gate, when the client sent one. */
+function tokenBudgetOf(settings: SessionSettings): { tokenBudget?: SpendGate } {
+  return settings.tokenBudget !== undefined
+    ? { tokenBudget: tokenBudgetGate(settings.tokenBudget) }
     : {};
 }
 
@@ -491,7 +491,7 @@ function summarizerOf(
   languageModel: LanguageModelV4,
   resolveModel: (model: string) => LanguageModelV4,
   onUsage: (model: string, usage: TokenUsage, llmMs: number) => void,
-  grant: SpendGate | undefined,
+  tokenBudget: SpendGate | undefined,
 ): TurnContext["summarizer"] {
   if (settings.compaction === false) return undefined;
   const model = settings.compaction?.model ?? settings.model;
@@ -499,7 +499,7 @@ function summarizerOf(
     model,
     languageModel: model === settings.model ? languageModel : resolveModel(model),
     onUsage: (usage, llmMs) => onUsage(model, usage, llmMs),
-    ...(grant ? { spend: grant } : {}),
+    ...(tokenBudget ? { spend: tokenBudget } : {}),
   };
 }
 
