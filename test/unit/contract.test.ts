@@ -66,4 +66,11 @@ describe("the contract document", () => {
     expect(options({ maxIterations: 0 })).toBe(false);
     expect(options({ compaction: true })).toBe(false);
   });
+
+  test("takes a token budget of at least one whole token", () => {
+    const options = compiled()("SessionOptions");
+    expect(options({ tokenBudget: 120_000 })).toBe(true);
+    expect(options({ tokenBudget: 0 })).toBe(false);
+    expect(options({ tokenBudget: 1.5 })).toBe(false);
+  });
 });

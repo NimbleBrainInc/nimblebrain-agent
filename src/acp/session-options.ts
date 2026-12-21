@@ -14,6 +14,7 @@
  *     history?: string,          // prior messages, oldest first, encodeMessages()
  *     model?: string,            // "provider:model"
  *     maxIterations?: number, maxInputTokens?: number, maxOutputTokens?: number,
+ *     tokenBudget?: number,      // input + output tokens the session's model calls may spend
  *     thinking?: ResolvedThinking,
  *     compaction?: false | { model?: string },  // mid-turn fold: off, or its summarizer model
  *   } }
@@ -56,6 +57,8 @@ export interface SessionSettings {
   maxIterations: number;
   maxInputTokens: number;
   maxOutputTokens: number;
+  /** The tokens, input and output, the session's model calls may spend; absent, no budget. */
+  tokenBudget?: number;
   thinking?: ResolvedThinking;
   compaction?: CompactionSettings;
 }

@@ -889,10 +889,31 @@ function nearRunInputCap(
 }
 
 /**
+ * Whether the spend gate would likely refuse the call after this one: when the
+ * gate says what it has left (`SpendGate.available`), this call and one more
+ * of the same size would not fit in it. A call's size is its projected input
+ * (as for the run input cap) and its output, taken as the previous call's and
+ * never less than the least a call is sent with
+ * (`MIN_SPEND_CALL_OUTPUT_TOKENS`), since a call allowed less is refused. As
+ * with the input cap the margin is a projection; the refusal in
+ * `checkBeforeCall`, and past it the host's own enforcement, stay the backstop.
+ */
+function nearSpendLimit(
+  config: EngineConfig,
+  call: { lastCallInputTokens: number; lastCallOutputTokens: number; estimate: () => number },
+): boolean {
+  const available = config.spend?.available?.();
+  if (available === undefined) return false;
+  const projected = Math.max(call.lastCallInputTokens, call.estimate());
+  const output = Math.max(call.lastCallOutputTokens, MIN_SPEND_CALL_OUTPUT_TOKENS);
+  return 2 * (projected + output) > available;
+}
+
+/**
  * Whether the call about to be sent carries the final-step reminder: the run's
- * last iteration, or its last likely call under the run-wide input cap. A
- * tool-less run never does: it is one plain call, and the reminder speaks of
- * tools.
+ * last iteration, or its last likely call under the run-wide input cap or the
+ * spend gate. A tool-less run never does: it is one plain call, and the
+ * reminder speaks of tools.
  */
 function isRemindedFinalStep(
   config: EngineConfig,
@@ -901,11 +922,12 @@ function isRemindedFinalStep(
     lastIteration: boolean;
     spentInput: number;
     lastCallInputTokens: number;
+    lastCallOutputTokens: number;
     estimate: () => number;
   },
 ): boolean {
   if (call.toolless) return false;
-  return call.lastIteration || nearRunInputCap(config, call);
+  return call.lastIteration || nearRunInputCap(config, call) || nearSpendLimit(config, call);
 }
 
 /**
@@ -915,6 +937,11 @@ function isRemindedFinalStep(
  * instead of sending it.
  */
 const MIN_SPEND_CALL_OUTPUT_TOKENS = 256;
+
+/** The spend gate's refusal of the next call, naming the account when the gate names one. */
+interface SpendStop {
+  accountId?: string;
+}
 
 /**
  * The output tokens a call may write beyond its `maxOutputTokens`: the
@@ -946,7 +973,7 @@ function thinkingBeyondMaxOutput(options: SharedV4ProviderOptions): number {
 function checkBeforeCall(
   config: EngineConfig,
   call: { spentInput: number; lastCallInputTokens: number; estimate: () => number },
-): "max_input_tokens" | { spendAccountId: string } | { maxOutputTokens: number } {
+): "max_input_tokens" | { spendStop: SpendStop } | { maxOutputTokens: number } {
   const ceiling = config.maxOutputTokens;
   if (config.maxRunInputTokens === undefined && !config.spend) return { maxOutputTokens: ceiling };
   const projected = Math.max(call.lastCallInputTokens, call.estimate());
@@ -965,7 +992,9 @@ function checkBeforeCall(
     maxOutputTokens: ceiling + beyond(ceiling),
     minOutputTokens: floor + beyond(floor),
   });
-  if ("accountId" in grant) return { spendAccountId: grant.accountId };
+  if ("refused" in grant) {
+    return { spendStop: grant.accountId !== undefined ? { accountId: grant.accountId } : {} };
+  }
   const fitted = Math.min(ceiling, grant.maxOutputTokens);
   return { maxOutputTokens: Math.min(fitted, grant.maxOutputTokens - beyond(fitted)) };
 }
@@ -1501,9 +1530,11 @@ export class AgentEngine {
     // Input tokens the most recent model call reported. One half of the next
     // call's projected size for the run cap (see `EngineConfig.maxRunInputTokens`).
     let lastCallInputTokens = 0;
+    // Output tokens the same call reported: half of a call's size for the spend gate's reminder.
+    let lastCallOutputTokens = 0;
     let runInputCapReached = false;
-    // The spend account that would have been overrun by the next call, if any.
-    let spendAccountId: string | undefined;
+    // The spend gate's refusal of the next call, if it refused one.
+    let spendStop: SpendStop | undefined;
 
     const unregisterToolControls = config.toolPromotion?.registerControls(toolControls);
     try {
@@ -1555,6 +1586,7 @@ export class AgentEngine {
           lastIteration: iteration === maxIter - 1,
           spentInput: cumulativeUsage.inputTokens,
           lastCallInputTokens,
+          lastCallOutputTokens,
           estimate: () =>
             estimatePromptTokens(
               [{ role: "system", content: callPrompt }, ...callMessages],
@@ -1583,8 +1615,8 @@ export class AgentEngine {
           runInputCapReached = true;
           break;
         }
-        if ("spendAccountId" in preCallStop) {
-          spendAccountId = preCallStop.spendAccountId;
+        if ("spendStop" in preCallStop) {
+          spendStop = preCallStop.spendStop;
           break;
         }
         // The model's ceiling, or less when the spend accounts allow less.
@@ -1695,6 +1727,7 @@ export class AgentEngine {
         addUsage(cumulativeUsage, turnUsage);
         config.spend?.debit(turnUsage);
         lastCallInputTokens = turnUsage.inputTokens;
+        lastCallOutputTokens = turnUsage.outputTokens;
         cumulativeLlmMs += llmMs;
 
         // Track the model's per-call finish reason for downstream
@@ -1817,7 +1850,7 @@ export class AgentEngine {
       iteration,
       maxIter,
       runInputCapReached,
-      spendAccountId,
+      spendStop,
       lastFinishReason,
       lastFinishReasonRaw,
       totalMs,
@@ -1869,7 +1902,7 @@ export class AgentEngine {
     iteration: number;
     maxIter: number;
     runInputCapReached: boolean;
-    spendAccountId: string | undefined;
+    spendStop: SpendStop | undefined;
     lastFinishReason: FinishReason | undefined;
     lastFinishReasonRaw: string | undefined;
     totalMs: number;
@@ -1883,7 +1916,7 @@ export class AgentEngine {
       iteration,
       maxIter,
       runInputCapReached,
-      spendAccountId,
+      spendStop,
       lastFinishReason,
       lastFinishReasonRaw,
       totalMs,
@@ -1894,7 +1927,7 @@ export class AgentEngine {
     } = params;
     const stopReason: StopReason = runInputCapReached
       ? "max_input_tokens"
-      : spendAccountId !== undefined
+      : spendStop !== undefined
         ? "spend_limit"
         : iteration >= maxIter
           ? "max_iterations"
@@ -1902,7 +1935,7 @@ export class AgentEngine {
     // A cap or spend stop breaks before its iteration's model call, so every
     // counted iteration is complete.
     const reportedIterations =
-      runInputCapReached || spendAccountId !== undefined
+      runInputCapReached || spendStop !== undefined
         ? iteration
         : reportedIterationCount(iteration, maxIter);
     this.events.emit({
@@ -1924,7 +1957,7 @@ export class AgentEngine {
       stopReason,
       ...(lastFinishReason !== undefined ? { finishReason: lastFinishReason } : {}),
       ...(lastFinishReasonRaw !== undefined ? { finishReasonRaw: lastFinishReasonRaw } : {}),
-      ...(spendAccountId !== undefined ? { spendAccountId } : {}),
+      ...(spendStop?.accountId !== undefined ? { spendAccountId: spendStop.accountId } : {}),
     };
   }
 

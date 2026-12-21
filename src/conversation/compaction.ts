@@ -1,4 +1,5 @@
 import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { SpendGate } from "../engine/types.ts";
 import { type TokenUsage, tokenUsageFromV4 } from "../usage/types.ts";
 import { escapeClosingTags } from "./escape-closing-tags.ts";
 import type { HistoryCompactedEvent, StoredMessage } from "./types.ts";
@@ -392,6 +393,9 @@ const SUMMARIZER_CTX_FALLBACK_TOKENS = 32_000;
 // reserved against the summarizer's context below so `input + output ≤ context`.
 const SUMMARY_MAX_OUTPUT_TOKENS = 8_192;
 const SUMMARIZER_SYSTEM_RESERVE_TOKENS = 512;
+// The fewest output tokens a summary is sent with when a spend gate clamps it;
+// a gate that cannot pay for this skips the fold instead.
+const SUMMARY_MIN_OUTPUT_TOKENS = 256;
 
 /** Bound the (non-streaming) summarizer call so a stalled provider can't hang a
  *  chat turn: compaction is awaited in the run, on a path with no wall clock.
@@ -512,26 +516,46 @@ export async function summarizeMessages(
      * holding it open for the remainder of `SUMMARY_TIMEOUT_MS`.
      */
     signal?: AbortSignal;
+    /**
+     * The spend gate the summary is a call of. Checked before the call, with
+     * the transcript's estimate as its input, so the summary's output is
+     * clamped to what the gate allows and a summary it cannot pay for is never
+     * sent (this throws, and the best-effort caller skips the fold); debited
+     * with the call's usage after.
+     */
+    spend?: SpendGate;
   } = {},
 ): Promise<string> {
   const transcript = formatTranscript(
     messages,
     summarizerTranscriptBudgetTokens(opts.summarizerContextTokens),
   );
+  let maxOutputTokens = opts.maxOutputTokens ?? SUMMARY_MAX_OUTPUT_TOKENS;
+  if (opts.spend) {
+    const allowed = opts.spend.check({
+      inputTokens: Math.ceil((SUMMARIZE_SYSTEM.length + transcript.length) / 4),
+      maxOutputTokens,
+      minOutputTokens: Math.min(maxOutputTokens, SUMMARY_MIN_OUTPUT_TOKENS),
+    });
+    if ("refused" in allowed) throw new Error("the spend gate cannot pay for the summary");
+    maxOutputTokens = allowed.maxOutputTokens;
+  }
   const startedAt = Date.now();
   const result = await model.doGenerate({
     prompt: [
       { role: "system", content: SUMMARIZE_SYSTEM },
       { role: "user", content: [{ type: "text", text: transcript }] },
     ],
-    maxOutputTokens: opts.maxOutputTokens ?? SUMMARY_MAX_OUTPUT_TOKENS,
+    maxOutputTokens,
     abortSignal: opts.signal
       ? AbortSignal.any([opts.signal, AbortSignal.timeout(SUMMARY_TIMEOUT_MS)])
       : AbortSignal.timeout(SUMMARY_TIMEOUT_MS),
   });
   // Report usage before the empty-summary guard — the call was billed
   // regardless of whether its output is usable.
-  opts.onUsage?.(tokenUsageFromV4(result.usage), Date.now() - startedAt);
+  const usage = tokenUsageFromV4(result.usage);
+  opts.spend?.debit(usage);
+  opts.onUsage?.(usage, Date.now() - startedAt);
   const textBlock = result.content.find((b) => b.type === "text");
   const summary = textBlock?.type === "text" ? textBlock.text.trim() : "";
   if (!summary) throw new Error("compaction summary was empty");

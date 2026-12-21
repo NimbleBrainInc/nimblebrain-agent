@@ -573,6 +573,100 @@ describe("the agent's mid-turn fold", () => {
   });
 });
 
+describe("the agent under a token budget", () => {
+  const toolTurn = (): EchoModelResponse[] => [
+    { toolCalls: [{ toolCallId: "t1", toolName: "lookup_order", input: '{"orderId":"8812"}' }] },
+    { text: "done" },
+  ];
+  const turnUsage = (input: number, output: number) =>
+    providerUsage({ noCache: input, cacheRead: 0, cacheWrite: 0, output });
+
+  test("ends the turn as spend_limit before a call that would pass the budget", async () => {
+    // The first call spends 5,100 of 6,000; the second, projected at 5,000
+    // input, does not fit what is left.
+    const main = recording(toolTurn(), [turnUsage(5_000, 100), turnUsage(5_000, 100)]);
+    const s = await session(main.model, { [SESSION_META_KEY]: { tokenBudget: 6_000 } });
+    const response = await s.prompt("Where is order 8812?");
+
+    expect(response._meta?.[STOP_REASON_META_KEY]).toBe("spend_limit");
+    expect(main.prompts.length).toBe(1);
+    s.close();
+  });
+
+  test("holds every turn of the session to one budget", async () => {
+    // The first turn spends 3,100 of 3,300, so the second turn's call, however
+    // small its prompt, has less than the least output a call is sent with.
+    const main = recording(
+      [{ text: "first" }, { text: "second" }],
+      [turnUsage(3_000, 100), turnUsage(3_000, 100)],
+    );
+    const s = await session(main.model, { [SESSION_META_KEY]: { tokenBudget: 3_300 } });
+    const first = await s.prompt("one");
+    const second = await s.prompt("two");
+
+    expect(first._meta?.[STOP_REASON_META_KEY]).toBe("complete");
+    expect(second._meta?.[STOP_REASON_META_KEY]).toBe("spend_limit");
+    expect(main.prompts.length).toBe(1);
+    s.close();
+  });
+
+  // The fold's transcript is estimated at about 41,000 tokens.
+  const foldSession = (
+    main: ReturnType<typeof recording>,
+    summarizer: ReturnType<typeof recording>,
+    tokenBudget: number,
+  ) =>
+    session((id) => (id === "anthropic:claude-haiku-4-5" ? summarizer.model : main.model), {
+      [SESSION_META_KEY]: {
+        ...OVER_BUDGET,
+        history: longHistory(),
+        compaction: { model: "anthropic:claude-haiku-4-5" },
+        tokenBudget,
+      },
+    });
+
+  test("debits a mid-turn summary from the budget", async () => {
+    // The first call spends 5,020 and the summary 50,300. Counting the summary,
+    // 4,680 of the 60,000 budget is left, too little for the second call's
+    // projected 5,000 input; without it, 54,980 would be.
+    const main = recording(toolTurn(), [turnUsage(5_000, 20), turnUsage(3_000, 10)]);
+    const summarizer = recording(
+      [{ text: "summary of earlier exchanges" }],
+      [turnUsage(50_000, 300)],
+    );
+    const s = await foldSession(main, summarizer, 60_000);
+    const response = await s.prompt("Where is order 8812?");
+    const usage = response._meta?.[USAGE_META_KEY] as TurnUsage;
+
+    expect(summarizer.prompts.length).toBe(1);
+    expect(usage.calls.map((c) => c.purpose)).toEqual(["turn", "summary"]);
+    expect(response._meta?.[STOP_REASON_META_KEY]).toBe("spend_limit");
+    expect(main.prompts.length).toBe(1);
+    s.close();
+  });
+
+  test("never sends a summary the budget cannot pay for, and windows instead", async () => {
+    // After the first call 39,980 of the 45,000 budget is left: less than the
+    // fold's transcript, enough for the second call's projected 5,000 input.
+    const main = recording(toolTurn(), [turnUsage(5_000, 20), turnUsage(3_000, 10)]);
+    const summarizer = recording([{ text: "summary of earlier exchanges" }]);
+    const s = await foldSession(main, summarizer, 45_000);
+    const response = await s.prompt("Where is order 8812?");
+
+    expect(summarizer.prompts.length).toBe(0);
+    expect(response._meta?.[STOP_REASON_META_KEY]).toBe("complete");
+    expect(main.prompts.length).toBe(2);
+    s.close();
+  });
+
+  test("refuses a budget that is not a positive integer", async () => {
+    const { model } = recording([{ text: "ok" }]);
+    await expect(session(model, { [SESSION_META_KEY]: { tokenBudget: 0 } })).rejects.toThrow(
+      /session option \/tokenBudget is invalid/,
+    );
+  });
+});
+
 describe("the agent's cancellation", () => {
   test("a cancel mid-tool ends the turn as cancelled", async () => {
     mcp = startStubMcp(() => "late");

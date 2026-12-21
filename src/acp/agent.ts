@@ -26,10 +26,12 @@ import type {
 } from "@ai-sdk/provider";
 import { contextHooks, type TurnContext } from "../context/hooks.ts";
 import { AgentEngine } from "../engine/engine.ts";
+import { tokenBudgetGate } from "../engine/token-budget.ts";
 import type {
   EngineConfig,
   EngineEvent,
   EventSink,
+  SpendGate,
   StopReason,
   ToolRouter,
 } from "../engine/types.ts";
@@ -76,6 +78,11 @@ interface AgentSession {
   history: LanguageModelV4Message[];
   /** The session's own model access; absent, the worker's key and endpoint. */
   access?: ModelAccess;
+  /**
+   * The session's token budget (`tokenBudget`), debited by every model call of
+   * every turn, summaries included; absent when the client sent none.
+   */
+  tokenBudget?: SpendGate;
   /** The MCP servers the client named, whose headers are credentials a failure's text must not carry. */
   mcpServers: readonly acp.McpServer[];
   turn?: AbortController;
@@ -199,6 +206,7 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
           router,
           history: prior,
           ...(access ? { access } : {}),
+          ...tokenBudgetOf(settings),
           mcpServers: ctx.params.mcpServers,
           ...(place ? { place } : {}),
         });
@@ -249,14 +257,20 @@ export function createAgent(opts: AgentOptions): acp.AgentApp {
         const languageModel = resolve(settings.model);
         const config: EngineConfig = {
           ...engineConfigOf(settings, turn.signal),
+          ...(session.tokenBudget ? { spend: session.tokenBudget } : {}),
           hooks: contextHooks({
             model: settings.model,
             system: settings.system,
             tools,
             maxInputTokens: settings.maxInputTokens,
             maxOutputTokens: settings.maxOutputTokens,
-            summarizer: summarizerOf(settings, languageModel, resolve, (model, usage, llmMs) =>
-              calls.push({ model, purpose: "summary", usage, llmMs }),
+            // A summary is a model call of the session, so the budget pays for it too.
+            summarizer: summarizerOf(
+              settings,
+              languageModel,
+              resolve,
+              (model, usage, llmMs) => calls.push({ model, purpose: "summary", usage, llmMs }),
+              session.tokenBudget,
             ),
           }),
         };
@@ -464,12 +478,20 @@ function engineConfigOf(settings: SessionSettings, signal: AbortSignal): EngineC
   };
 }
 
+/** The session's token budget as a spend gate, when the client sent one. */
+function tokenBudgetOf(settings: SessionSettings): { tokenBudget?: SpendGate } {
+  return settings.tokenBudget !== undefined
+    ? { tokenBudget: tokenBudgetGate(settings.tokenBudget) }
+    : {};
+}
+
 /** Who writes the session's mid-turn folds, or nobody when it turned them off. */
 function summarizerOf(
   settings: SessionSettings,
   languageModel: LanguageModelV4,
   resolveModel: (model: string) => LanguageModelV4,
   onUsage: (model: string, usage: TokenUsage, llmMs: number) => void,
+  tokenBudget: SpendGate | undefined,
 ): TurnContext["summarizer"] {
   if (settings.compaction === false) return undefined;
   const model = settings.compaction?.model ?? settings.model;
@@ -477,6 +499,7 @@ function summarizerOf(
     model,
     languageModel: model === settings.model ? languageModel : resolveModel(model),
     onUsage: (usage, llmMs) => onUsage(model, usage, llmMs),
+    ...(tokenBudget ? { spend: tokenBudget } : {}),
   };
 }
 

@@ -170,6 +170,7 @@ is optional; what is left out comes from the defaults above.
     "maxIterations": 25,
     "maxInputTokens": 200000,
     "maxOutputTokens": 8192,
+    "tokenBudget": 120000,        // input + output tokens the session's model calls may spend (below)
     "thinking": { "mode": "effort", "effort": "medium", "source": "config" },
     "compaction": { "model": "anthropic:claude-haiku-4-5" }  // or false: never fold
   }
@@ -178,6 +179,15 @@ is optional; what is left out comes from the defaults above.
 
 The system prompt and model access go by ACP's own fields (above). A session that still sends
 `system`, `modelCredential`, `modelEndpoint` or `modelEndpoints` is refused with the field to use.
+
+`tokenBudget` is the input and output tokens every model call of the session may spend, its
+mid-turn summaries included. The host enforces it; the agent stays inside it. Each call is sent
+with its output clamped to what the budget has left, the call before the one the budget could not
+pay for carries the final-step reminder, so the model writes its answer, and the turn ends with
+stop reason `spend_limit` instead of sending a call that would pass it. A summary is held to the
+budget the same way: clamped to what is left, and skipped, with older history windowed out
+instead, when the budget cannot pay for it. The host's own refusal stays the backstop: a call's
+input is projected before it is sent, and can come in larger.
 
 `history` is a JSON array of [AI SDK](https://ai-sdk.dev) `LanguageModelV4Message`s, with a file
 part's bytes written as `{ "__nb_agent_bytes": "<base64>" }`. The turn's own message is the
