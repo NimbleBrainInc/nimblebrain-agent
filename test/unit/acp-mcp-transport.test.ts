@@ -90,4 +90,41 @@ describe("MCP over the ACP connection, agent side", () => {
     await transport.close();
     expect(requests[0]?.signal?.aborted).toBe(true);
   });
+
+  test("omits sessionId until the session binds, then carries it on requests and notifications", async () => {
+    const { client, requests, notifications } = fakeClient();
+    let sessionId: string | undefined;
+    const transport = acpMcpTransport(client, "srv_1", () => sessionId);
+
+    await transport.send({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} });
+    await transport.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    expect(requests[0]?.params).toEqual({
+      serverId: "srv_1",
+      requestId: "1",
+      method: "initialize",
+      params: {},
+    });
+    expect(notifications[0]?.params).toEqual({
+      serverId: "srv_1",
+      method: "notifications/initialized",
+      params: undefined,
+    });
+
+    sessionId = "sess_42";
+    await transport.send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "q" } });
+    await transport.send({ jsonrpc: "2.0", method: "notifications/progress", params: {} });
+    expect(requests[1]?.params).toEqual({
+      sessionId: "sess_42",
+      serverId: "srv_1",
+      requestId: "2",
+      method: "tools/call",
+      params: { name: "q" },
+    });
+    expect(notifications[1]?.params).toEqual({
+      sessionId: "sess_42",
+      serverId: "srv_1",
+      method: "notifications/progress",
+      params: {},
+    });
+  });
 });
